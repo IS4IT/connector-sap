@@ -156,6 +156,30 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
     private Map<String, Integer> sapAttributesLength = new HashMap<String, Integer>();
     private Map<String, String> sapAttributesType = new HashMap<String, String>();
 
+    /**
+     * FM-backed alias attributes use this separator: {@code <tableName>.<fieldName>}. The same
+     * separator as for BAPI structures elsewhere in this connector ({@link #SEPARATOR}); ':' would
+     * be illegal in an XML element local name and break midPoint's generated XSD.
+     */
+    private static final String FM_SEPARATOR = SEPARATOR;
+
+    /** Per-alias resolved metadata for {@link SapConfiguration#getFunctionModules()}. */
+    private final Map<String, FunctionModuleMetadata> functionModuleMetadata = new LinkedHashMap<>();
+
+    /** Resolved JCo / config metadata for one function-module-backed object class. Built in {@link #buildFunctionModuleObjectClasses}. */
+    private static final class FunctionModuleMetadata {
+        final String alias;
+        final String readFmName;
+        final List<String> outputTables = new ArrayList<>();
+        /** Resolved key columns per output table (strict assignments win over alias-wide candidates). */
+        final Map<String, List<String>> perTableKeys = new LinkedHashMap<>();
+        String triggerFmName;
+        FunctionModuleMetadata(String alias, String readFmName) {
+            this.alias = alias;
+            this.readFmName = readFmName;
+        }
+    }
+
 	private SapFilter baseAccountQuery;
 
     private Transformer xmlTransformer;
@@ -446,9 +470,150 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
             buildTableObjectClasses(builder);
         }
 
+        buildFunctionModuleObjectClasses(builder);
+
         buildProfileObjectClass(builder);
 
         return builder.build();
+    }
+
+    /**
+     * Builds one ConnId object class per entry in {@code <cfg:functionModules>}. For each alias,
+     * resolves the READ FM via JCo, walks its TABLES parameters to discover output table structure,
+     * resolves per-output-table key columns from the configured strict/candidate keys, and emits
+     * read-only multi-valued attributes named {@code <tableName>:<fieldName>}. Caches the resolved
+     * metadata in {@link #functionModuleMetadata} for the search/sync code paths.
+     */
+    private void buildFunctionModuleObjectClasses(SchemaBuilder builder) {
+        functionModuleMetadata.clear();
+        Map<String, String> readNames = configuration.getFunctionModuleReadNames();
+        if (readNames == null || readNames.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, String> e : readNames.entrySet()) {
+            String alias = e.getKey();
+            String readFmName = e.getValue();
+            FunctionModuleMetadata meta = new FunctionModuleMetadata(alias, readFmName);
+            meta.triggerFmName = configuration.getFunctionModuleTriggerNames().get(alias);
+
+            JCoFunction read;
+            try {
+                read = destination.getRepository().getFunction(readFmName);
+            } catch (JCoException jce) {
+                throw new ConnectorIOException("Error resolving READ function module '" + readFmName
+                        + "' (alias '" + alias + "') in SAP repository: " + jce.getMessage(), jce);
+            }
+            if (read == null) {
+                throw new ConfigurationException("READ function module '" + readFmName
+                        + "' (alias '" + alias + "') not found in SAP repository");
+            }
+            JCoParameterList tables = read.getTableParameterList();
+            JCoListMetaData tablesMeta = tables == null ? null : tables.getListMetaData();
+            if (tablesMeta == null || tablesMeta.getFieldCount() == 0) {
+                throw new ConfigurationException("READ function module '" + readFmName + "' (alias '"
+                        + alias + "') exposes no TABLES parameters - cannot build object class");
+            }
+
+            Map<String, List<String>> strict = configuration.getFunctionModuleStrictKeys()
+                    .getOrDefault(alias, Collections.emptyMap());
+            List<String> candidates = configuration.getFunctionModuleKeyCandidates()
+                    .getOrDefault(alias, Collections.emptyList());
+
+            ObjectClassInfoBuilder objClassBuilder = new ObjectClassInfoBuilder();
+            objClassBuilder.setType(alias);
+
+            for (int t = 0; t < tablesMeta.getFieldCount(); t++) {
+                String tableName = tablesMeta.getName(t);
+                meta.outputTables.add(tableName);
+                JCoRecordMetaData rmd = tables.getTable(tableName).getRecordMetaData();
+
+                Set<String> fieldNames = new LinkedHashSet<>();
+                for (int f = 0; f < rmd.getFieldCount(); f++) {
+                    fieldNames.add(rmd.getName(f));
+                }
+
+                List<String> keys = resolveKeyColumnsForTable(alias, readFmName, tableName,
+                        strict, candidates, fieldNames);
+                meta.perTableKeys.put(tableName, keys);
+
+                for (int f = 0; f < rmd.getFieldCount(); f++) {
+                    String fieldName = rmd.getName(f);
+                    String attrName = tableName + FM_SEPARATOR + fieldName;
+                    Class<?> attrClass = resolveJcoFieldClass(rmd, f, attrName);
+                    AttributeInfoBuilder ab = new AttributeInfoBuilder(attrName, attrClass);
+                    ab.setMultiValued(true);
+                    ab.setCreateable(false);
+                    ab.setUpdateable(false);
+                    objClassBuilder.addAttributeInfo(ab.build());
+                    sapAttributesLength.put(attrName, rmd.getLength(f));
+                    sapAttributesType.put(attrName, rmd.getClassNameOfField(f));
+                }
+            }
+
+            AttributeInfoBuilder uidAib = new AttributeInfoBuilder(Uid.NAME);
+            uidAib.setRequired(true);
+            objClassBuilder.addAttributeInfo(uidAib.build());
+            AttributeInfoBuilder nameAib = new AttributeInfoBuilder(Name.NAME);
+            nameAib.setRequired(true);
+            objClassBuilder.addAttributeInfo(nameAib.build());
+
+            builder.defineObjectClass(objClassBuilder.build());
+            functionModuleMetadata.put(alias, meta);
+            LOG.ok("Function-module object class '{0}' built from {1}: {2} output table(s), keys={3}",
+                    alias, readFmName, meta.outputTables.size(), meta.perTableKeys);
+        }
+    }
+
+    /**
+     * Strict per-table assignment wins; otherwise the first alias-wide candidate whose name exists
+     * in the table's field set wins. Throws {@link ConfigurationException} on no resolution or on a
+     * strict assignment naming a field that doesn't exist in the output table.
+     */
+    private static List<String> resolveKeyColumnsForTable(String alias, String readFmName, String tableName,
+            Map<String, List<String>> strict, List<String> candidates, Set<String> fieldNames) {
+        if (strict.containsKey(tableName)) {
+            List<String> strictKeys = strict.get(tableName);
+            for (String k : strictKeys) {
+                if (!fieldNames.contains(k)) {
+                    throw new ConfigurationException("strict key '" + tableName + FM_SEPARATOR + k
+                            + "' for alias '" + alias + "' does not exist in output table " + tableName
+                            + " of " + readFmName + "; existing fields: " + fieldNames);
+                }
+            }
+            return new ArrayList<>(strictKeys);
+        }
+        for (String candidate : candidates) {
+            if (fieldNames.contains(candidate)) {
+                return new ArrayList<>(Collections.singletonList(candidate));
+            }
+        }
+        throw new ConfigurationException("no key column resolves for output table " + tableName
+                + " of alias '" + alias + "' (" + readFmName + "): none of candidates " + candidates
+                + " exist among fields " + fieldNames
+                + " and no strict assignment is configured. Add '" + tableName + FM_SEPARATOR
+                + "<field>' to the alias's 'keys' clause.");
+    }
+
+    /** Mirrors the type-mapping in {@link #getSchemaFromBapiFunction}. */
+    private static Class<?> resolveJcoFieldClass(JCoRecordMetaData rmd, int f, String attrName) {
+        String className = rmd.getClassNameOfField(f);
+        try {
+            Class<?> c = Class.forName(className);
+            if (FrameworkUtil.isSupportedAttributeType(c)) {
+                return c;
+            }
+        } catch (ClassNotFoundException ignore) {
+            if (!"byte[]".equals(className)) {
+                LOG.warn("Not supported class type for {0}: {1}", attrName, className);
+            }
+        }
+        if ("java.util.Date".equals(className)) {
+            return Long.class;
+        }
+        if ("byte[]".equals(className)) {
+            return byte[].class;
+        }
+        return String.class;
     }
 
     private void buildAccountObjectClass(SchemaBuilder builder) {
@@ -714,15 +879,28 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                 }
             }
 
-            if (found == null) {
-                throw new UnsupportedOperationException("Unsupported object class " + objectClass + ", expected one of: " + configuration.getTableNames().keySet());
+            if (found != null) {
+                if (configuration.isReadTableMode()) {
+                    executeReadTableQuery(found, query, handler);
+                } else {
+                    executeTableQuery(found, query, handler);
+                }
+                return;
             }
 
-            if (configuration.isReadTableMode()) {
-                executeReadTableQuery(found, query, handler);
-            } else {
-                executeTableQuery(found, query, handler);
+            for (String alias : functionModuleMetadata.keySet()) {
+                if (objectClass.is(alias)) {
+                    throw new UnsupportedOperationException("Search on function-module-backed object class '"
+                            + alias + "' is not implemented yet (schema only). "
+                            + "executeFunctionModuleQuery is the next step.");
+                }
             }
+
+            Set<String> supported = new LinkedHashSet<>();
+            supported.addAll(configuration.getTableNames().keySet());
+            supported.addAll(functionModuleMetadata.keySet());
+            throw new UnsupportedOperationException("Unsupported object class " + objectClass
+                    + ", expected one of: " + supported);
         }
 
     }

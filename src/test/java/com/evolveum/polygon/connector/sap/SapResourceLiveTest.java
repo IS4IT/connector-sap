@@ -322,6 +322,44 @@ public class SapResourceLiveTest {
         }
     }
 
+    /**
+     * The {@code <cfg:functionModules>} entry {@code 'Z_IDM_READ_P as PERSON keys PERNR,OBJID
+     * trigger Z_IDM_TRIGGER_P'} must produce a {@code PERSON} object class whose attributes mirror
+     * the READ FM's output tables, with names {@code <tableName>.<fieldName>}. Z_IDM_READ_P returns
+     * six HR infotype tables on J11; this test only verifies that the schema builds (which requires
+     * key resolution to succeed for every output table, including PA1001 falling back from PERNR to
+     * OBJID) and that a few expected attributes are present. Search/sync on the object class is the
+     * next implementation step and not exercised here.
+     */
+    @Test
+    public void functionModuleObjectTypeAppearsInSchema() throws Exception {
+        assumeTrue(rigAvailable, "midPoint test rig not available - skipping");
+
+        String config = "            <cfg:functionModules>"
+                + xmlText("Z_IDM_READ_P as PERSON keys PERNR,OBJID trigger Z_IDM_TRIGGER_P")
+                + "</cfg:functionModules>\n";
+        String oid = createResourceWithConfig("zz-test-sap-fm-person", config);
+        testResource(oid);
+
+        Set<String> classes = generatedObjectClasses(oid);
+        LOG.info("functionModules -> object classes: {0}", classes);
+        assertTrue(classes.contains("CustomPERSONObjectClass"),
+                "missing PERSON object class: " + classes);
+
+        TreeSet<String> attrs = generatedAttributes(oid, "CustomPERSONObjectClass");
+        LOG.info("PERSON has {0} attributes; sample: {1}", attrs.size(),
+                attrs.stream().limit(20).toList());
+
+        // At least one output table's PERNR + the relationships table's OBJID must surface as
+        // dot-separated attributes - confirms both FM introspection and the candidate fallback worked.
+        assertTrue(attrs.stream().anyMatch(a -> a.startsWith("E_PA0000.")),
+                "expected E_PA0000.* attributes from Z_IDM_READ_P; got: " + attrs);
+        assertTrue(attrs.contains("E_PA0000.PERNR"),
+                "expected E_PA0000.PERNR (PERNR candidate match); got attributes: " + attrs);
+        assertTrue(attrs.contains("E_PA1001.OBJID"),
+                "expected E_PA1001.OBJID (OBJID fallback for the relationships table); got: " + attrs);
+    }
+
     // --- resource lifecycle helpers --------------------------------------------------------------
 
     /**
@@ -371,6 +409,20 @@ public class SapResourceLiveTest {
         HttpResponse<String> r = send("GET", "/resources/" + oid, null, null);
         assertEquals(200, r.statusCode(), "fetching resource failed: HTTP " + r.statusCode());
         NodeList names = xpathNodes(parse(r.body()), "//*[local-name()='complexType']/@name");
+        TreeSet<String> result = new TreeSet<>();
+        for (int i = 0; i < names.getLength(); i++) {
+            result.add(names.item(i).getNodeValue());
+        }
+        return result;
+    }
+
+    /** Attribute names (xsd element names inside the named complexType) for one generated object class. */
+    private TreeSet<String> generatedAttributes(String oid, String complexTypeName) throws Exception {
+        HttpResponse<String> r = send("GET", "/resources/" + oid, null, null);
+        assertEquals(200, r.statusCode(), "fetching resource failed: HTTP " + r.statusCode());
+        NodeList names = xpathNodes(parse(r.body()),
+                "//*[local-name()='complexType' and @name='" + complexTypeName + "']"
+                        + "//*[local-name()='element']/@name");
         TreeSet<String> result = new TreeSet<>();
         for (int i = 0; i < names.getLength(); i++) {
             result.add(names.item(i).getNodeValue());
