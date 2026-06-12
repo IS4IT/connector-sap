@@ -335,7 +335,8 @@ public class SapResourceLiveTest {
     public void functionModuleObjectTypeAppearsInSchema() throws Exception {
         assumeTrue(rigAvailable, "midPoint test rig not available - skipping");
 
-        String config = "            <cfg:functionModules>"
+        String config = "            <cfg:useNativeClassNames>true</cfg:useNativeClassNames>\n"
+                + "            <cfg:functionModules>"
                 + xmlText("Z_IDM_READ_P as PERSON keys PERNR,OBJID trigger Z_IDM_TRIGGER_P")
                 + "</cfg:functionModules>\n";
         String oid = createResourceWithConfig("zz-test-sap-fm-person", config);
@@ -343,10 +344,10 @@ public class SapResourceLiveTest {
 
         Set<String> classes = generatedObjectClasses(oid);
         LOG.info("functionModules -> object classes: {0}", classes);
-        assertTrue(classes.contains("CustomPERSONObjectClass"),
-                "missing PERSON object class: " + classes);
+        assertTrue(classes.contains("PERSON"),
+                "missing PERSON object class (useNativeClassNames=true expected bare name): " + classes);
 
-        TreeSet<String> attrs = generatedAttributes(oid, "CustomPERSONObjectClass");
+        TreeSet<String> attrs = generatedAttributes(oid, "PERSON");
         LOG.info("PERSON has {0} attributes; sample: {1}", attrs.size(),
                 attrs.stream().limit(20).toList());
 
