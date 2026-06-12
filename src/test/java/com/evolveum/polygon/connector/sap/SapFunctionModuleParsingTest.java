@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ({@link SapConfiguration#parseFunctionModuleDefinitions()}). No SAP connection required.
  *
  * <p>Verifies the {@code <READ_FM> as <ALIAS> keys <keySpec>[,...]  [trigger <TRIGGER_FM>]} syntax
- * (where each {@code <keySpec>} is {@code [<table>:]<field>}), the per-alias maps populated by the
+ * (where each {@code <keySpec>} is {@code [<table>.]<field>}), the per-alias maps populated by the
  * parser, idempotency under repeated calls, and the shared alias-uniqueness guard with the existing
  * {@code tables} configuration.
  */
@@ -76,7 +76,7 @@ public class SapFunctionModuleParsingTest {
     @Test
     public void strictPerTableAssignment() {
         SapConfiguration cfg = parse(
-                "Z_HR_READ as STAFF keys T_INFO:PERSNO,T_HISTORY:OLD_PERSNO trigger Z_HR_TRIGGER");
+                "Z_HR_READ as STAFF keys T_INFO.PERSNO,T_HISTORY.OLD_PERSNO trigger Z_HR_TRIGGER");
         Map<String, List<String>> strict = cfg.getFunctionModuleStrictKeys().get("STAFF");
         assertEquals(Collections.singletonList("PERSNO"), strict.get("T_INFO"));
         assertEquals(Collections.singletonList("OLD_PERSNO"), strict.get("T_HISTORY"));
@@ -88,7 +88,7 @@ public class SapFunctionModuleParsingTest {
     public void mixedStrictAndCandidates() {
         // PERSNO/EMPID as alias-wide candidates; T_HISTORY explicitly uses OLD_PERSNO.
         SapConfiguration cfg = parse(
-                "Z_HR_READ as STAFF keys PERSNO,EMPID,T_HISTORY:OLD_PERSNO trigger Z_HR_TRIGGER");
+                "Z_HR_READ as STAFF keys PERSNO,EMPID,T_HISTORY.OLD_PERSNO trigger Z_HR_TRIGGER");
         assertEquals(Arrays.asList("PERSNO", "EMPID"), cfg.getFunctionModuleKeyCandidates().get("STAFF"));
         Map<String, List<String>> strict = cfg.getFunctionModuleStrictKeys().get("STAFF");
         assertEquals(Collections.singletonList("OLD_PERSNO"), strict.get("T_HISTORY"));
@@ -97,7 +97,7 @@ public class SapFunctionModuleParsingTest {
     @Test
     public void compositeStrictKeyOnSameTable() {
         // Two strict entries for the same table -> composite key (list of fields).
-        SapConfiguration cfg = parse("Z_FM as OBJ keys T:F1,T:F2");
+        SapConfiguration cfg = parse("Z_FM as OBJ keys T.F1,T.F2");
         assertEquals(Arrays.asList("F1", "F2"), cfg.getFunctionModuleStrictKeys().get("OBJ").get("T"));
     }
 
@@ -204,10 +204,10 @@ public class SapFunctionModuleParsingTest {
     @Test
     public void malformedKeySpec_emptyTableOrField_rejected() {
         assertThrows(ConfigurationException.class,
-                () -> parse("Z_IDM_READ_P as PERSON keys :PERNR"),
+                () -> parse("Z_IDM_READ_P as PERSON keys .PERNR"),
                 "key spec with empty table prefix must be reported");
         assertThrows(ConfigurationException.class,
-                () -> parse("Z_IDM_READ_P as PERSON keys T:"),
+                () -> parse("Z_IDM_READ_P as PERSON keys T."),
                 "key spec with empty field must be reported");
     }
 

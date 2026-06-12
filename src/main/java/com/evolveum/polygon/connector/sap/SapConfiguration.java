@@ -323,8 +323,8 @@ public class SapConfiguration extends AbstractConfiguration {
     /**
      * Declares object classes whose data is read via custom SAP function modules. Each value:
      * <pre>{@code <READ_FM> as <ALIAS> keys <keySpec>[,<keySpec>...] [trigger <TRIGGER_FM>]}</pre>
-     * where each {@code <keySpec>} is {@code [<table>:]<field>}. A specifier with a table prefix
-     * ({@code <table>:<field>}) is a <em>strict per-table</em> assignment - that field becomes the key
+     * where each {@code <keySpec>} is {@code [<table>.]<field>}. A specifier with a table prefix
+     * ({@code <table>.<field>}) is a <em>strict per-table</em> assignment - that field becomes the key
      * for that specific output table. A specifier without a table prefix ({@code <field>}) is an
      * <em>alias-wide candidate</em>: for any output table where a field with that name exists, it
      * becomes the key for that table. Strict assignments win over candidates; candidates are tried in
@@ -334,7 +334,8 @@ public class SapConfiguration extends AbstractConfiguration {
      * single optional key input parameter (find-by-key). The optional TRIGGER FM enables sync: called
      * with the auto-detected DATE (and optional TIME) input parameter to obtain a list of OBJIDs
      * modified since the last sync token. Output-table fields become multi-valued ConnId attributes
-     * named {@code <tableName>:<fieldName>}. Example:
+     * named {@code <tableName>.<fieldName>}, matching the {@code <table>.<field>} convention used by
+     * subtables and BAPI structures elsewhere in this connector. Example:
      * <pre>{@code Z_IDM_READ_P as PERSON keys PERNR,OBJID trigger Z_IDM_TRIGGER_P}</pre>
      */
     private String[] functionModules = {};
@@ -344,7 +345,7 @@ public class SapConfiguration extends AbstractConfiguration {
     private Map<String, String> functionModuleReadNames = new LinkedHashMap<>();
     /** per alias: name of the optional TRIGGER function module (alias absent from map = no trigger) */
     private Map<String, String> functionModuleTriggerNames = new LinkedHashMap<>();
-    /** per alias and output table: strict key columns ({@code <table>:<field>} entries). */
+    /** per alias and output table: strict key columns ({@code <table>.<field>} entries). */
     private Map<String, Map<String, List<String>>> functionModuleStrictKeys = new LinkedHashMap<>();
     /** per alias: alias-wide candidate key field names ({@code <field>} entries, in declaration order). */
     private Map<String, List<String>> functionModuleKeyCandidates = new LinkedHashMap<>();
@@ -647,8 +648,8 @@ public class SapConfiguration extends AbstractConfiguration {
     /**
      * Parses {@link #functionModules}. Each entry has the form
      * <pre>{@code <READ_FM> as <ALIAS> keys <keySpec>[,<keySpec>...] [trigger <TRIGGER_FM>]}</pre>
-     * where each {@code <keySpec>} is {@code [<table>:]<field>}. Strict per-table assignments
-     * ({@code <table>:<field>}) populate {@link #functionModuleStrictKeys}; alias-wide candidates
+     * where each {@code <keySpec>} is {@code [<table>.]<field>}. Strict per-table assignments
+     * ({@code <table>.<field>}) populate {@link #functionModuleStrictKeys}; alias-wide candidates
      * ({@code <field>} without a table prefix) populate {@link #functionModuleKeyCandidates} in
      * declaration order. The alias is registered against the shared per-alias guard so it cannot
      * clash with any {@code tables} alias.
@@ -678,7 +679,7 @@ public class SapConfiguration extends AbstractConfiguration {
             Matcher km = FM_KEYS_PATTERN.matcher(def);
             if (!km.find()) {
                 throw new ConfigurationException("missing mandatory 'keys <field>[,...]' clause in '" + raw
-                        + "'; expected '<READ_FM> as <ALIAS> keys [<table>:]<field>[,[<table>:]<field>...]"
+                        + "'; expected '<READ_FM> as <ALIAS> keys [<table>.]<field>[,[<table>.]<field>...]"
                         + " [trigger <TRIGGER_FM>]'");
             }
             String header = def.substring(0, km.start()).trim();
@@ -702,14 +703,14 @@ public class SapConfiguration extends AbstractConfiguration {
             }
             if (keysPart.isEmpty()) {
                 throw new ConfigurationException("empty 'keys' clause in '" + raw + "'; "
-                        + "expected at least one [<table>:]<field>");
+                        + "expected at least one [<table>.]<field>");
             }
 
             // 3) From the header, split into <READ_FM> and <ALIAS> on " as "
             int asIdx = indexOfIgnoreCase(header, " as ");
             if (asIdx < 0) {
                 throw new ConfigurationException("missing 'as <ALIAS>' in functionModules entry '" + raw
-                        + "'; expected '<READ_FM> as <ALIAS> keys [<table>:]<field>[,[<table>:]<field>...]"
+                        + "'; expected '<READ_FM> as <ALIAS> keys [<table>.]<field>[,[<table>.]<field>...]"
                         + " [trigger <TRIGGER_FM>]'");
             }
             String readFm = header.substring(0, asIdx).trim();
@@ -731,17 +732,17 @@ public class SapConfiguration extends AbstractConfiguration {
                 functionModuleTriggerNames.put(alias, triggerFm);
             }
 
-            // 5) Parse the keys clause: comma-separated [<table>:]<field> entries.
+            // 5) Parse the keys clause: comma-separated [<table>.]<field> entries.
             Map<String, List<String>> strictByTable = new LinkedHashMap<>();
             List<String> candidates = new LinkedList<>();
             for (String item : keysPart.split(",")) {
                 String spec = item.trim();
                 if (spec.isEmpty()) {
                     throw new ConfigurationException("empty key spec in '" + raw
-                            + "'; expected [<table>:]<field>");
+                            + "'; expected [<table>.]<field>");
                 }
-                int colon = spec.indexOf(':');
-                if (colon < 0) {
+                int dot = spec.indexOf('.');
+                if (dot < 0) {
                     // alias-wide candidate: just a field name
                     if (spec.contains(" ")) {
                         throw new ConfigurationException("unexpected whitespace in key spec '" + spec
@@ -749,16 +750,16 @@ public class SapConfiguration extends AbstractConfiguration {
                     }
                     candidates.add(spec);
                 } else {
-                    String tableName = spec.substring(0, colon).trim();
-                    String fieldName = spec.substring(colon + 1).trim();
+                    String tableName = spec.substring(0, dot).trim();
+                    String fieldName = spec.substring(dot + 1).trim();
                     if (tableName.isEmpty() || fieldName.isEmpty()) {
                         throw new ConfigurationException("empty table or field name in key spec '" + spec
                                 + "' in '" + raw + "'");
                     }
-                    if (fieldName.contains(":") || fieldName.contains(" ")
+                    if (fieldName.contains(".") || fieldName.contains(" ")
                             || tableName.contains(" ")) {
                         throw new ConfigurationException("malformed key spec '" + spec + "' in '" + raw
-                                + "'; expected [<table>:]<field>");
+                                + "'; expected [<table>.]<field>");
                     }
                     strictByTable.computeIfAbsent(tableName, k -> new LinkedList<>()).add(fieldName);
                 }
@@ -1273,7 +1274,7 @@ public class SapConfiguration extends AbstractConfiguration {
     }
 
     /**
-     * Parsed: alias -&gt; (output table name -&gt; strict {@code <table>:<field>} key field assignments).
+     * Parsed: alias -&gt; (output table name -&gt; strict {@code <table>.<field>} key field assignments).
      * These take precedence over {@link #getFunctionModuleKeyCandidates()}.
      */
     public Map<String, Map<String, List<String>>> getFunctionModuleStrictKeys() {
