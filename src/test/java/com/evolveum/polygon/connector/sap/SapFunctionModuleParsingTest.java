@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,9 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Unit tests for the function-module object-types parser
  * ({@link SapConfiguration#parseFunctionModuleDefinitions()}). No SAP connection required.
  *
- * <p>Verifies the {@code <READ_FM> as <ALIAS> [trigger <TRIGGER_FM>] [= <table>:<field>[:KEY|:IGNORE]...]}
- * syntax, the per-alias maps populated by the parser, idempotency under repeated calls, and the shared
- * alias-uniqueness guard with the existing {@code tables} configuration.
+ * <p>Verifies the {@code <READ_FM> as <ALIAS> keys <keySpec>[,...]  [trigger <TRIGGER_FM>]} syntax
+ * (where each {@code <keySpec>} is {@code [<table>:]<field>}), the per-alias maps populated by the
+ * parser, idempotency under repeated calls, and the shared alias-uniqueness guard with the existing
+ * {@code tables} configuration.
  */
 public class SapFunctionModuleParsingTest {
 
@@ -48,74 +48,81 @@ public class SapFunctionModuleParsingTest {
     }
 
     @Test
-    public void minimalDefinition_readFmAndAliasOnly() {
-        SapConfiguration cfg = parse("Z_IDM_READ_P as PERSON");
+    public void minimalDefinition_singleAliasWideCandidate() {
+        SapConfiguration cfg = parse("Z_IDM_READ_P as PERSON keys PERNR");
         assertEquals("Z_IDM_READ_P", cfg.getFunctionModuleReadNames().get("PERSON"));
         assertNull(cfg.getFunctionModuleTriggerNames().get("PERSON"),
                 "trigger should be absent when not declared");
-        assertEquals(Collections.emptyMap(), cfg.getFunctionModuleKeys().get("PERSON"));
-        assertEquals(Collections.emptyMap(), cfg.getFunctionModuleIgnores().get("PERSON"));
+        assertEquals(Collections.singletonList("PERNR"), cfg.getFunctionModuleKeyCandidates().get("PERSON"));
+        assertTrue(cfg.getFunctionModuleStrictKeys().get("PERSON").isEmpty(),
+                "no strict per-table assignments declared");
     }
 
     @Test
     public void withTriggerFunctionModule() {
-        SapConfiguration cfg = parse("Z_IDM_READ_P as PERSON trigger Z_IDM_TRIGGER_P");
+        SapConfiguration cfg = parse("Z_IDM_READ_P as PERSON keys PERNR trigger Z_IDM_TRIGGER_P");
         assertEquals("Z_IDM_READ_P", cfg.getFunctionModuleReadNames().get("PERSON"));
         assertEquals("Z_IDM_TRIGGER_P", cfg.getFunctionModuleTriggerNames().get("PERSON"));
     }
 
     @Test
-    public void caseInsensitiveTriggerAndAsKeywords() {
-        SapConfiguration cfg = parse("Z_IDM_READ_P AS PERSON TRIGGER Z_IDM_TRIGGER_P");
-        assertEquals("PERSON",
-                cfg.getFunctionModuleReadNames().keySet().iterator().next(),
-                "alias preserved verbatim");
+    public void aliasWideCandidates_inDeclarationOrder() {
+        // The Z_IDM_READ_P case: PERNR for most output tables, OBJID for the relationships table.
+        SapConfiguration cfg = parse("Z_IDM_READ_P as PERSON keys PERNR,OBJID trigger Z_IDM_TRIGGER_P");
+        assertEquals(Arrays.asList("PERNR", "OBJID"), cfg.getFunctionModuleKeyCandidates().get("PERSON"));
+        assertTrue(cfg.getFunctionModuleStrictKeys().get("PERSON").isEmpty());
+    }
+
+    @Test
+    public void strictPerTableAssignment() {
+        SapConfiguration cfg = parse(
+                "Z_HR_READ as STAFF keys T_INFO:PERSNO,T_HISTORY:OLD_PERSNO trigger Z_HR_TRIGGER");
+        Map<String, List<String>> strict = cfg.getFunctionModuleStrictKeys().get("STAFF");
+        assertEquals(Collections.singletonList("PERSNO"), strict.get("T_INFO"));
+        assertEquals(Collections.singletonList("OLD_PERSNO"), strict.get("T_HISTORY"));
+        assertTrue(cfg.getFunctionModuleKeyCandidates().get("STAFF").isEmpty(),
+                "no alias-wide candidates declared");
+    }
+
+    @Test
+    public void mixedStrictAndCandidates() {
+        // PERSNO/EMPID as alias-wide candidates; T_HISTORY explicitly uses OLD_PERSNO.
+        SapConfiguration cfg = parse(
+                "Z_HR_READ as STAFF keys PERSNO,EMPID,T_HISTORY:OLD_PERSNO trigger Z_HR_TRIGGER");
+        assertEquals(Arrays.asList("PERSNO", "EMPID"), cfg.getFunctionModuleKeyCandidates().get("STAFF"));
+        Map<String, List<String>> strict = cfg.getFunctionModuleStrictKeys().get("STAFF");
+        assertEquals(Collections.singletonList("OLD_PERSNO"), strict.get("T_HISTORY"));
+    }
+
+    @Test
+    public void compositeStrictKeyOnSameTable() {
+        // Two strict entries for the same table -> composite key (list of fields).
+        SapConfiguration cfg = parse("Z_FM as OBJ keys T:F1,T:F2");
+        assertEquals(Arrays.asList("F1", "F2"), cfg.getFunctionModuleStrictKeys().get("OBJ").get("T"));
+    }
+
+    @Test
+    public void caseInsensitive_KeysAsTriggerKeywords() {
+        SapConfiguration cfg = parse("Z_IDM_READ_P AS PERSON KEYS PERNR,OBJID TRIGGER Z_IDM_TRIGGER_P");
+        assertEquals("Z_IDM_READ_P", cfg.getFunctionModuleReadNames().get("PERSON"));
         assertEquals("Z_IDM_TRIGGER_P", cfg.getFunctionModuleTriggerNames().get("PERSON"));
-    }
-
-    @Test
-    public void perTableKeyOverride() {
-        // PA1001 uses OBJID instead of PERNR; the user disambiguates with :KEY
-        SapConfiguration cfg = parse("Z_IDM_READ_P as PERSON trigger Z_IDM_TRIGGER_P = E_PA1001:OBJID:KEY");
-        Map<String, List<String>> keys = cfg.getFunctionModuleKeys().get("PERSON");
-        assertEquals(Collections.singletonList("OBJID"), keys.get("E_PA1001"));
-        assertFalse(keys.containsKey("E_PA0000"), "no override expected for E_PA0000");
-    }
-
-    @Test
-    public void perTableIgnoreOverride_multipleFieldsAcrossTables() {
-        SapConfiguration cfg = parse(
-                "Z_IDM_READ_P as PERSON = E_PA0000:MANDT:IGNORE,E_PA0000:SPRPS:IGNORE,E_PA0001:MANDT:IGNORE");
-        Map<String, List<String>> ignores = cfg.getFunctionModuleIgnores().get("PERSON");
-        assertEquals(Arrays.asList("MANDT", "SPRPS"), ignores.get("E_PA0000"));
-        assertEquals(Collections.singletonList("MANDT"), ignores.get("E_PA0001"));
-    }
-
-    @Test
-    public void mixedKeyAndIgnoreOverridesOnSameAlias() {
-        SapConfiguration cfg = parse(
-                "Z_IDM_READ_P as PERSON trigger Z_IDM_TRIGGER_P = "
-                        + "E_PA1001:OBJID:KEY,E_PA0000:FLAG1:IGNORE,E_PA0000:FLAG2:IGNORE");
-        Map<String, List<String>> keys = cfg.getFunctionModuleKeys().get("PERSON");
-        Map<String, List<String>> ignores = cfg.getFunctionModuleIgnores().get("PERSON");
-        assertEquals(Collections.singletonList("OBJID"), keys.get("E_PA1001"));
-        assertEquals(Arrays.asList("FLAG1", "FLAG2"), ignores.get("E_PA0000"));
+        assertEquals(Arrays.asList("PERNR", "OBJID"), cfg.getFunctionModuleKeyCandidates().get("PERSON"));
     }
 
     @Test
     public void multipleAliases() {
         SapConfiguration cfg = parse(
-                "Z_IDM_READ_P as PERSON trigger Z_IDM_TRIGGER_P",
-                "Z_IDM_READ_O as ORGUNIT trigger Z_IDM_TRIGGER_O");
+                "Z_IDM_READ_P as PERSON keys PERNR,OBJID trigger Z_IDM_TRIGGER_P",
+                "Z_IDM_READ_O as ORGUNIT keys OBJID trigger Z_IDM_TRIGGER_O");
         assertEquals("Z_IDM_READ_P", cfg.getFunctionModuleReadNames().get("PERSON"));
         assertEquals("Z_IDM_READ_O", cfg.getFunctionModuleReadNames().get("ORGUNIT"));
-        assertEquals("Z_IDM_TRIGGER_P", cfg.getFunctionModuleTriggerNames().get("PERSON"));
-        assertEquals("Z_IDM_TRIGGER_O", cfg.getFunctionModuleTriggerNames().get("ORGUNIT"));
+        assertEquals(Arrays.asList("PERNR", "OBJID"), cfg.getFunctionModuleKeyCandidates().get("PERSON"));
+        assertEquals(Collections.singletonList("OBJID"), cfg.getFunctionModuleKeyCandidates().get("ORGUNIT"));
     }
 
     @Test
     public void parsingIsIdempotent() {
-        SapConfiguration cfg = parse("Z_IDM_READ_P as PERSON trigger Z_IDM_TRIGGER_P");
+        SapConfiguration cfg = parse("Z_IDM_READ_P as PERSON keys PERNR,OBJID trigger Z_IDM_TRIGGER_P");
         cfg.parseFunctionModuleDefinitions();
         cfg.parseFunctionModuleDefinitions();
         assertEquals("Z_IDM_READ_P", cfg.getFunctionModuleReadNames().get("PERSON"));
@@ -126,7 +133,7 @@ public class SapFunctionModuleParsingTest {
     @Test
     public void duplicateAliasWithinFunctionModules_rejected() {
         assertThrows(ConfigurationException.class,
-                () -> parse("Z_IDM_READ_P as PERSON", "Z_IDM_READ_Q as PERSON"),
+                () -> parse("Z_IDM_READ_P as PERSON keys PERNR", "Z_IDM_READ_Q as PERSON keys OBJID"),
                 "two function-module entries sharing one alias must be rejected");
     }
 
@@ -136,60 +143,84 @@ public class SapFunctionModuleParsingTest {
         cfg.setTableReadFunction(SapConfiguration.FN_READ_TABLE);
         cfg.setTables(new String[]{"AGR_DEFINE as PERSON"});
         cfg.parseReadTableDefinitions();
-        // Now configure a functionModules entry with the same alias - must be rejected at parse time.
-        cfg.setFunctionModules(new String[]{"Z_IDM_READ_P as PERSON"});
+        cfg.setFunctionModules(new String[]{"Z_IDM_READ_P as PERSON keys PERNR"});
         assertThrows(ConfigurationException.class, cfg::parseFunctionModuleDefinitions,
                 "an alias already used by 'tables' must not be reused by 'functionModules'");
     }
 
     @Test
+    public void missingKeysClause_rejected() {
+        assertThrows(ConfigurationException.class,
+                () -> parse("Z_IDM_READ_P as PERSON"),
+                "the 'keys' clause is mandatory");
+    }
+
+    @Test
+    public void missingKeysClause_evenIfTriggerPresent_rejected() {
+        assertThrows(ConfigurationException.class,
+                () -> parse("Z_IDM_READ_P as PERSON trigger Z_IDM_TRIGGER_P"),
+                "the 'keys' clause is mandatory even when trigger is configured");
+    }
+
+    @Test
+    public void emptyKeysClause_rejected() {
+        assertThrows(ConfigurationException.class,
+                () -> parse("Z_IDM_READ_P as PERSON keys "),
+                "empty 'keys' clause must be reported");
+    }
+
+    @Test
     public void missingAsClause_rejected() {
         assertThrows(ConfigurationException.class,
-                () -> parse("Z_IDM_READ_P PERSON"),
+                () -> parse("Z_IDM_READ_P PERSON keys PERNR"),
                 "missing 'as <ALIAS>' must be reported");
     }
 
     @Test
     public void missingReadFm_rejected() {
         assertThrows(ConfigurationException.class,
-                () -> parse(" as PERSON"));
+                () -> parse(" as PERSON keys PERNR"));
     }
 
     @Test
     public void missingAlias_rejected() {
         assertThrows(ConfigurationException.class,
-                () -> parse("Z_IDM_READ_P as "));
+                () -> parse("Z_IDM_READ_P as  keys PERNR"));
     }
 
     @Test
     public void missingTriggerName_rejected() {
         assertThrows(ConfigurationException.class,
-                () -> parse("Z_IDM_READ_P as PERSON trigger "));
+                () -> parse("Z_IDM_READ_P as PERSON keys PERNR trigger "));
     }
 
     @Test
-    public void unknownFieldFlag_rejected() {
+    public void emptyKeySpec_rejected() {
         assertThrows(ConfigurationException.class,
-                () -> parse("Z_IDM_READ_P as PERSON = E_PA0000:MANDT:WHAT"));
+                () -> parse("Z_IDM_READ_P as PERSON keys PERNR,,OBJID"),
+                "empty key spec between commas must be reported");
     }
 
     @Test
-    public void overrideMissingFieldName_rejected() {
+    public void malformedKeySpec_emptyTableOrField_rejected() {
         assertThrows(ConfigurationException.class,
-                () -> parse("Z_IDM_READ_P as PERSON = E_PA0000:"),
-                "field override must have both table and field");
+                () -> parse("Z_IDM_READ_P as PERSON keys :PERNR"),
+                "key spec with empty table prefix must be reported");
+        assertThrows(ConfigurationException.class,
+                () -> parse("Z_IDM_READ_P as PERSON keys T:"),
+                "key spec with empty field must be reported");
     }
 
     @Test
     public void leadingAndTrailingWhitespaceTolerated() {
-        SapConfiguration cfg = parse("   Z_IDM_READ_P as PERSON trigger Z_IDM_TRIGGER_P   ");
+        SapConfiguration cfg = parse("   Z_IDM_READ_P as PERSON keys PERNR,OBJID trigger Z_IDM_TRIGGER_P   ");
         assertEquals("Z_IDM_READ_P", cfg.getFunctionModuleReadNames().get("PERSON"));
-        assertEquals("Z_IDM_TRIGGER_P", cfg.getFunctionModuleTriggerNames().get("PERSON"));
+        assertEquals(Arrays.asList("PERNR", "OBJID"), cfg.getFunctionModuleKeyCandidates().get("PERSON"));
     }
 
     @Test
     public void emptyAndBlankEntriesSkipped() {
-        SapConfiguration cfg = parse("", "  ", "Z_IDM_READ_P as PERSON");
+        SapConfiguration cfg = parse("", "  ", "Z_IDM_READ_P as PERSON keys PERNR");
         assertEquals(1, cfg.getFunctionModuleReadNames().size());
         assertTrue(cfg.getFunctionModuleReadNames().containsKey("PERSON"));
     }
