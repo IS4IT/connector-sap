@@ -174,6 +174,12 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
         /** Resolved key columns per output table (strict assignments win over alias-wide candidates). */
         final Map<String, List<String>> perTableKeys = new LinkedHashMap<>();
         String triggerFmName;
+        /**
+         * Auto-detected single optional CHAR/NUM/STRING import parameter on the READ FM, used to
+         * call it find-by-key. Null means the FM has no such parameter, in which case the search
+         * fetches all and post-filters in memory.
+         */
+        String readKeyInputParam;
         FunctionModuleMetadata(String alias, String readFmName) {
             this.alias = alias;
             this.readFmName = readFmName;
@@ -418,8 +424,10 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                 for (int f = 0; f < rmd.getFieldCount(); f++) {
                     String fieldName = rmd.getName(f);
                     String attrName = tableName + FM_SEPARATOR + fieldName;
-                    Class<?> attrClass = resolveJcoFieldClass(rmd, f, attrName);
-                    AttributeInfoBuilder ab = new AttributeInfoBuilder(attrName, attrClass);
+                    // String for every field, matching executeTableQuery / executeReadTableQuery -
+                    // simpler than per-type conversion at read time and consistent with the rest
+                    // of the connector's table-backed object classes.
+                    AttributeInfoBuilder ab = new AttributeInfoBuilder(attrName, String.class);
                     ab.setMultiValued(true);
                     ab.setCreateable(false);
                     ab.setUpdateable(false);
@@ -428,6 +436,8 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                     sapAttributesType.put(attrName, rmd.getClassNameOfField(f));
                 }
             }
+
+            meta.readKeyInputParam = detectReadKeyInputParam(read, readFmName, alias);
 
             AttributeInfoBuilder uidAib = new AttributeInfoBuilder(Uid.NAME);
             uidAib.setRequired(true);
@@ -473,26 +483,179 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                 + "<field>' to the alias's 'keys' clause.");
     }
 
-    /** Mirrors the type-mapping in {@link #getSchemaFromBapiFunction}. */
-    private static Class<?> resolveJcoFieldClass(JCoRecordMetaData rmd, int f, String attrName) {
-        String className = rmd.getClassNameOfField(f);
+    /**
+     * Returns the name of the first <em>optional</em> import parameter of the READ FM whose JCo type
+     * is CHAR / NUM / STRING - the one to set for find-by-key. Returns null if no such parameter
+     * exists (find-by-key then falls back to fetch-all + in-memory equality filter).
+     */
+    private static String detectReadKeyInputParam(JCoFunction read, String readFmName, String alias) {
+        JCoParameterList imports = read.getImportParameterList();
+        if (imports == null) {
+            return null;
+        }
+        JCoListMetaData md = imports.getListMetaData();
+        for (int i = 0; i < md.getFieldCount(); i++) {
+            if (!md.isOptional(i)) {
+                continue;
+            }
+            int type = md.getType(i);
+            if (type == JCoMetaData.TYPE_CHAR || type == JCoMetaData.TYPE_NUM
+                    || type == JCoMetaData.TYPE_STRING) {
+                String name = md.getName(i);
+                LOG.ok("Function-module alias '{0}' ({1}): auto-detected key input parameter '{2}'",
+                        alias, readFmName, name);
+                return name;
+            }
+        }
+        LOG.ok("Function-module alias '{0}' ({1}): no optional CHAR/NUM/STRING import parameter - "
+                + "find-by-key will fall back to fetch-all + in-memory filter", alias, readFmName);
+        return null;
+    }
+
+    /**
+     * Executes the READ FM for one FM-backed alias and emits one {@link ConnectorObject} per unique
+     * object key. The object key per row is the concatenation of the resolved key column values
+     * for that row's output table (different tables may resolve to different key columns, but the
+     * values denote the same logical identity - e.g. PA0000.PERNR == PA1001.OBJID for a P object).
+     *
+     * <p>Server-side filter: when find-by-key is requested and a key input parameter was
+     * auto-detected, sets it on the FM. Otherwise pulls everything and post-filters by the
+     * concatenated key value. {@code query.getInMemoryFilter()} is applied per-object after the
+     * shadow is built. Pagination honours {@code OperationOptions.getPageSize()} client-side and
+     * stops as soon as {@code handler.handle()} returns false.
+     */
+    private void executeFunctionModuleQuery(String alias, SapFilter query, ResultsHandler handler,
+                                            OperationOptions options) {
+        FunctionModuleMetadata meta = functionModuleMetadata.get(alias);
+        if (meta == null) {
+            throw new IllegalStateException("no cached metadata for function-module alias '"
+                    + alias + "' - init() must have populated this");
+        }
+        String byNameEquals = (query == null) ? null : query.getBasicByNameEquals();
+        boolean isFindByKey = byNameEquals != null;
+        Integer pageSize = (options == null) ? null : options.getPageSize();
         try {
-            Class<?> c = Class.forName(className);
-            if (FrameworkUtil.isSupportedAttributeType(c)) {
-                return c;
+            JCoFunction read = destination.getRepository().getFunction(meta.readFmName);
+            if (read == null) {
+                throw new ConnectorIOException("READ function module '" + meta.readFmName
+                        + "' (alias '" + alias + "') not found in SAP repository");
             }
-        } catch (ClassNotFoundException ignore) {
-            if (!"byte[]".equals(className)) {
-                LOG.warn("Not supported class type for {0}: {1}", attrName, className);
+            boolean serverSideFiltered = false;
+            if (isFindByKey && meta.readKeyInputParam != null) {
+                read.getImportParameterList().setValue(meta.readKeyInputParam, byNameEquals);
+                serverSideFiltered = true;
+                LOG.ok("function-module query on '{0}': server-side filter {1}='{2}'",
+                        alias, meta.readKeyInputParam, byNameEquals);
+            } else {
+                LOG.ok("function-module query on '{0}': fetch-all (find-by-key={1}, hasKeyParam={2})",
+                        alias, isFindByKey, meta.readKeyInputParam != null);
             }
+
+            read.execute(destination);
+
+            // First pass: group rows by object key. Preserves declaration order across tables so
+            // multi-valued attributes come out in the FM's natural row order.
+            Map<String, Map<String, List<Map<String, String>>>> grouped = new LinkedHashMap<>();
+            for (String tableName : meta.outputTables) {
+                JCoTable table = read.getTableParameterList().getTable(tableName);
+                if (table.getNumRows() == 0) {
+                    continue;
+                }
+                List<String> keyCols = meta.perTableKeys.get(tableName);
+                JCoRecordMetaData rmd = table.getRecordMetaData();
+                table.firstRow();
+                do {
+                    String objectKey = concatenateKeyValues(table, keyCols);
+                    if (objectKey.isEmpty()) {
+                        continue;
+                    }
+                    if (isFindByKey && !serverSideFiltered && !objectKey.equals(byNameEquals)) {
+                        continue;
+                    }
+                    Map<String, String> row = new LinkedHashMap<>();
+                    for (int f = 0; f < rmd.getFieldCount(); f++) {
+                        String fieldName = rmd.getName(f);
+                        String value = table.getString(fieldName);
+                        if (value != null && !value.isEmpty()) {
+                            row.put(fieldName, value);
+                        }
+                    }
+                    grouped
+                            .computeIfAbsent(objectKey, k -> new LinkedHashMap<>())
+                            .computeIfAbsent(tableName, k -> new ArrayList<>())
+                            .add(row);
+                } while (table.nextRow());
+            }
+
+            // Second pass: one ConnectorObject per unique object key.
+            int handled = 0;
+            for (Map.Entry<String, Map<String, List<Map<String, String>>>> e : grouped.entrySet()) {
+                String objectKey = e.getKey();
+                Map<String, List<Map<String, String>>> perTableRows = e.getValue();
+
+                ConnectorObjectBuilder builder = new ConnectorObjectBuilder();
+                builder.setObjectClass(new ObjectClass(alias));
+                builder.setUid(objectKey);
+                builder.setName(objectKey);
+
+                // Walk tables in their FM declaration order so attribute groups are deterministic.
+                for (String tableName : meta.outputTables) {
+                    List<Map<String, String>> rows = perTableRows.get(tableName);
+                    if (rows == null || rows.isEmpty()) {
+                        continue; // absent attributes for tables with no rows on this object
+                    }
+                    // Per-field: collect parallel values across rows. Field declaration order
+                    // comes from the RecordMetaData; an empty list means every row had a null/empty
+                    // value for that field - we drop the attribute entirely in that case.
+                    Map<String, List<Object>> perField = new LinkedHashMap<>();
+                    for (Map<String, String> row : rows) {
+                        for (Map.Entry<String, String> fv : row.entrySet()) {
+                            perField.computeIfAbsent(fv.getKey(), k -> new ArrayList<>()).add(fv.getValue());
+                        }
+                    }
+                    for (Map.Entry<String, List<Object>> fv : perField.entrySet()) {
+                        builder.addAttribute(tableName + FM_SEPARATOR + fv.getKey(), fv.getValue());
+                    }
+                }
+
+                ConnectorObject object = builder.build();
+                if (query != null && query.getInMemoryFilter() != null
+                        && !query.getInMemoryFilter().accept(object)) {
+                    continue;
+                }
+                if (!handler.handle(object)) {
+                    LOG.ok("function-module query on '{0}': handler asked to stop after {1} objects",
+                            alias, handled + 1);
+                    return;
+                }
+                handled++;
+                if (pageSize != null && pageSize > 0 && handled >= pageSize) {
+                    LOG.ok("function-module query on '{0}': reached pageSize {1}", alias, pageSize);
+                    return;
+                }
+            }
+            LOG.ok("function-module query on '{0}': emitted {1} object(s) (from {2} row group(s))",
+                    alias, handled, grouped.size());
+        } catch (JCoException e) {
+            throw new ConnectorIOException("Error executing READ FM '" + meta.readFmName
+                    + "' for alias '" + alias + "': " + e.getMessage(), e);
         }
-        if ("java.util.Date".equals(className)) {
-            return Long.class;
+    }
+
+    private static String concatenateKeyValues(JCoTable row, List<String> keyCols) {
+        if (keyCols.size() == 1) {
+            String v = row.getString(keyCols.get(0));
+            return v == null ? "" : v;
         }
-        if ("byte[]".equals(className)) {
-            return byte[].class;
+        StringBuilder sb = new StringBuilder();
+        for (String col : keyCols) {
+            if (sb.length() > 0) {
+                sb.append(':');
+            }
+            String v = row.getString(col);
+            sb.append(v == null ? "" : v);
         }
-        return String.class;
+        return sb.toString();
     }
 
     private void buildAccountObjectClass(SchemaBuilder builder) {
@@ -769,9 +932,8 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
 
             for (String alias : functionModuleMetadata.keySet()) {
                 if (objectClass.is(alias)) {
-                    throw new UnsupportedOperationException("Search on function-module-backed object class '"
-                            + alias + "' is not implemented yet (schema only). "
-                            + "executeFunctionModuleQuery is the next step.");
+                    executeFunctionModuleQuery(alias, query, handler, options);
+                    return;
                 }
             }
 
