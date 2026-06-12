@@ -191,7 +191,9 @@ public class SapConfiguration extends AbstractConfiguration {
 
     /** matches the optional trailing " WHERE <clause>" in a table definition (RFC_READ_TABLE mode) */
     private static final Pattern TABLE_WHERE_PATTERN = Pattern.compile("(?i)\\s+WHERE\\s+");
-    /** matches the optional " trigger <FM>" in a function-module definition (whitespace + 'trigger' + whitespace) */
+    /** matches the mandatory " keys " clause head in a function-module definition */
+    private static final Pattern FM_KEYS_PATTERN = Pattern.compile("(?i)\\s+keys\\s+");
+    /** matches the optional " trigger <FM>" in a function-module definition */
     private static final Pattern FM_TRIGGER_PATTERN = Pattern.compile("(?i)\\s+trigger\\s+");
 
     /**
@@ -320,14 +322,20 @@ public class SapConfiguration extends AbstractConfiguration {
 
     /**
      * Declares object classes whose data is read via custom SAP function modules. Each value:
-     * <pre>{@code <READ_FM> as <ALIAS> [trigger <TRIGGER_FM>] [= <table>:<field>[:KEY|:IGNORE]...]}</pre>
-     * The mandatory READ FM is called without input parameter (find-all) or with the auto-detected
-     * single optional key input parameter (find-by-key). The optional TRIGGER FM enables live sync:
-     * called with the auto-detected DATE (and optional TIME) parameter to obtain a list of OBJIDs
+     * <pre>{@code <READ_FM> as <ALIAS> keys <keySpec>[,<keySpec>...] [trigger <TRIGGER_FM>]}</pre>
+     * where each {@code <keySpec>} is {@code [<table>:]<field>}. A specifier with a table prefix
+     * ({@code <table>:<field>}) is a <em>strict per-table</em> assignment - that field becomes the key
+     * for that specific output table. A specifier without a table prefix ({@code <field>}) is an
+     * <em>alias-wide candidate</em>: for any output table where a field with that name exists, it
+     * becomes the key for that table. Strict assignments win over candidates; candidates are tried in
+     * declaration order (first match wins per table).
+     *
+     * <p>The mandatory READ FM is called without input parameter (find-all) or with the auto-detected
+     * single optional key input parameter (find-by-key). The optional TRIGGER FM enables sync: called
+     * with the auto-detected DATE (and optional TIME) input parameter to obtain a list of OBJIDs
      * modified since the last sync token. Output-table fields become multi-valued ConnId attributes
-     * named {@code <tableName>:<fieldName>}. Per-table key columns are auto-detected by name from the
-     * READ FM's input parameter (e.g. {@code I_PERNR} -&gt; look for field {@code PERNR}); overridable
-     * via {@code <table>:<field>:KEY}. Fields with {@code :IGNORE} are omitted from the schema.
+     * named {@code <tableName>:<fieldName>}. Example:
+     * <pre>{@code Z_IDM_READ_P as PERSON keys PERNR,OBJID trigger Z_IDM_TRIGGER_P}</pre>
      */
     private String[] functionModules = {};
 
@@ -336,10 +344,10 @@ public class SapConfiguration extends AbstractConfiguration {
     private Map<String, String> functionModuleReadNames = new LinkedHashMap<>();
     /** per alias: name of the optional TRIGGER function module (alias absent from map = no trigger) */
     private Map<String, String> functionModuleTriggerNames = new LinkedHashMap<>();
-    /** per alias and output table: user-supplied list of key columns (overrides name-based heuristic). */
-    private Map<String, Map<String, List<String>>> functionModuleKeys = new LinkedHashMap<>();
-    /** per alias and output table: user-supplied list of fields to omit from the schema. */
-    private Map<String, Map<String, List<String>>> functionModuleIgnores = new LinkedHashMap<>();
+    /** per alias and output table: strict key columns ({@code <table>:<field>} entries). */
+    private Map<String, Map<String, List<String>>> functionModuleStrictKeys = new LinkedHashMap<>();
+    /** per alias: alias-wide candidate key field names ({@code <field>} entries, in declaration order). */
+    private Map<String, List<String>> functionModuleKeyCandidates = new LinkedHashMap<>();
 
     /**
      * which SAP error codes are considered as non-fatal, for example 025 (Company address cannot be selected), 410 (Maintenance of user user1 locked by user midpoint)
@@ -523,8 +531,8 @@ public class SapConfiguration extends AbstractConfiguration {
         tableWhere.clear();
         functionModuleReadNames.clear();
         functionModuleTriggerNames.clear();
-        functionModuleKeys.clear();
-        functionModuleIgnores.clear();
+        functionModuleStrictKeys.clear();
+        functionModuleKeyCandidates.clear();
     }
 
     void parseSubTableDefinitions() {
@@ -638,18 +646,20 @@ public class SapConfiguration extends AbstractConfiguration {
 
     /**
      * Parses {@link #functionModules}. Each entry has the form
-     * <pre>{@code <READ_FM> as <ALIAS> [trigger <TRIGGER_FM>] [= <table>:<field>[:KEY|:IGNORE]...]}</pre>
-     * Output-table field overrides ({@code :KEY} / {@code :IGNORE}) are parsed per {@code <table>:<field>}
-     * and recorded in {@link #functionModuleKeys} / {@link #functionModuleIgnores}. The alias is registered
-     * against the shared per-alias guard so it cannot clash with any {@code tables} alias.
+     * <pre>{@code <READ_FM> as <ALIAS> keys <keySpec>[,<keySpec>...] [trigger <TRIGGER_FM>]}</pre>
+     * where each {@code <keySpec>} is {@code [<table>:]<field>}. Strict per-table assignments
+     * ({@code <table>:<field>}) populate {@link #functionModuleStrictKeys}; alias-wide candidates
+     * ({@code <field>} without a table prefix) populate {@link #functionModuleKeyCandidates} in
+     * declaration order. The alias is registered against the shared per-alias guard so it cannot
+     * clash with any {@code tables} alias.
      */
     void parseFunctionModuleDefinitions() {
         // Per-alias FM maps cleared here (not via clearTableMaps, which the table parsers own).
         // Idempotent: a standalone re-call must rebuild without flagging the existing aliases as duplicates.
         functionModuleReadNames.clear();
         functionModuleTriggerNames.clear();
-        functionModuleKeys.clear();
-        functionModuleIgnores.clear();
+        functionModuleStrictKeys.clear();
+        functionModuleKeyCandidates.clear();
         if (functionModules != null && functionModules.length == 1 && "".equals(functionModules[0])) {
             functionModules = new String[0];
         }
@@ -663,21 +673,24 @@ public class SapConfiguration extends AbstractConfiguration {
                 continue;
             }
 
-            // 1) Split off optional " = <field overrides>" first, so 'trigger'/'as' inside an override are not eaten.
-            String header = def;
-            String overridesPart = null;
-            int eq = def.indexOf('=');
-            if (eq >= 0) {
-                header = def.substring(0, eq).trim();
-                overridesPart = def.substring(eq + 1).trim();
+            // 1) Locate the mandatory " keys " clause head - everything after is keys (optionally
+            //    followed by " trigger <FM>").
+            Matcher km = FM_KEYS_PATTERN.matcher(def);
+            if (!km.find()) {
+                throw new ConfigurationException("missing mandatory 'keys <field>[,...]' clause in '" + raw
+                        + "'; expected '<READ_FM> as <ALIAS> keys [<table>:]<field>[,[<table>:]<field>...]"
+                        + " [trigger <TRIGGER_FM>]'");
             }
+            String header = def.substring(0, km.start()).trim();
+            String tail = def.substring(km.end()).trim();
 
-            // 2) Split off optional " trigger <TRIGGER_FM>"
+            // 2) From the tail, split off the optional " trigger <TRIGGER_FM>" (must come after the keys list).
+            String keysPart = tail;
             String triggerFm = null;
-            Matcher tm = FM_TRIGGER_PATTERN.matcher(header);
+            Matcher tm = FM_TRIGGER_PATTERN.matcher(tail);
             if (tm.find()) {
-                triggerFm = header.substring(tm.end()).trim();
-                header = header.substring(0, tm.start()).trim();
+                keysPart = tail.substring(0, tm.start()).trim();
+                triggerFm = tail.substring(tm.end()).trim();
                 if (triggerFm.isEmpty()) {
                     throw new ConfigurationException("missing TRIGGER function module name after 'trigger' in '"
                             + raw + "'");
@@ -687,12 +700,17 @@ public class SapConfiguration extends AbstractConfiguration {
                             + raw + "'; expected a single function module identifier");
                 }
             }
+            if (keysPart.isEmpty()) {
+                throw new ConfigurationException("empty 'keys' clause in '" + raw + "'; "
+                        + "expected at least one [<table>:]<field>");
+            }
 
-            // 3) Split into READ FM and alias on " as "
+            // 3) From the header, split into <READ_FM> and <ALIAS> on " as "
             int asIdx = indexOfIgnoreCase(header, " as ");
             if (asIdx < 0) {
                 throw new ConfigurationException("missing 'as <ALIAS>' in functionModules entry '" + raw
-                        + "'; expected '<READ_FM> as <ALIAS> [trigger <TRIGGER_FM>] [= <table>:<field>[:KEY|:IGNORE]...]'");
+                        + "'; expected '<READ_FM> as <ALIAS> keys [<table>:]<field>[,[<table>:]<field>...]"
+                        + " [trigger <TRIGGER_FM>]'");
             }
             String readFm = header.substring(0, asIdx).trim();
             String alias = header.substring(asIdx + 4).trim();
@@ -707,48 +725,50 @@ public class SapConfiguration extends AbstractConfiguration {
                         + "'; expected single identifiers");
             }
 
-            // 4) Register alias (collides with tables aliases) - mandatory first so duplicate is caught early
+            // 4) Register alias (also guards against collision with 'tables' aliases)
             registerFunctionModuleObjectType(alias, readFm);
             if (triggerFm != null) {
                 functionModuleTriggerNames.put(alias, triggerFm);
             }
 
-            // 5) Parse optional field overrides
-            Map<String, List<String>> keysByTable = new LinkedHashMap<>();
-            Map<String, List<String>> ignoresByTable = new LinkedHashMap<>();
-            if (overridesPart != null && !overridesPart.isEmpty()) {
-                for (String item : overridesPart.split(",")) {
-                    String column = item.trim();
-                    if (column.isEmpty()) {
-                        continue;
-                    }
-                    // <table>:<field>[:KEY|:IGNORE]
-                    String[] parts = column.split(":");
-                    if (parts.length < 2) {
-                        throw new ConfigurationException("field override '" + column + "' in '" + raw
-                                + "' must use '<table>:<field>[:KEY|:IGNORE]'");
-                    }
-                    String tableName = parts[0].trim();
-                    String fieldName = parts[1].trim();
-                    if (tableName.isEmpty() || fieldName.isEmpty()) {
-                        throw new ConfigurationException("empty table or field name in override '" + column
+            // 5) Parse the keys clause: comma-separated [<table>:]<field> entries.
+            Map<String, List<String>> strictByTable = new LinkedHashMap<>();
+            List<String> candidates = new LinkedList<>();
+            for (String item : keysPart.split(",")) {
+                String spec = item.trim();
+                if (spec.isEmpty()) {
+                    throw new ConfigurationException("empty key spec in '" + raw
+                            + "'; expected [<table>:]<field>");
+                }
+                int colon = spec.indexOf(':');
+                if (colon < 0) {
+                    // alias-wide candidate: just a field name
+                    if (spec.contains(" ")) {
+                        throw new ConfigurationException("unexpected whitespace in key spec '" + spec
                                 + "' in '" + raw + "'");
                     }
-                    for (int i = 2; i < parts.length; i++) {
-                        String flag = parts[i].trim();
-                        if ("KEY".equalsIgnoreCase(flag)) {
-                            keysByTable.computeIfAbsent(tableName, k -> new LinkedList<>()).add(fieldName);
-                        } else if ("IGNORE".equalsIgnoreCase(flag)) {
-                            ignoresByTable.computeIfAbsent(tableName, k -> new LinkedList<>()).add(fieldName);
-                        } else {
-                            throw new ConfigurationException("unknown field flag ':" + flag + "' in '" + column
-                                    + "' in '" + raw + "'; expected ':KEY' or ':IGNORE'");
-                        }
+                    candidates.add(spec);
+                } else {
+                    String tableName = spec.substring(0, colon).trim();
+                    String fieldName = spec.substring(colon + 1).trim();
+                    if (tableName.isEmpty() || fieldName.isEmpty()) {
+                        throw new ConfigurationException("empty table or field name in key spec '" + spec
+                                + "' in '" + raw + "'");
                     }
+                    if (fieldName.contains(":") || fieldName.contains(" ")
+                            || tableName.contains(" ")) {
+                        throw new ConfigurationException("malformed key spec '" + spec + "' in '" + raw
+                                + "'; expected [<table>:]<field>");
+                    }
+                    strictByTable.computeIfAbsent(tableName, k -> new LinkedList<>()).add(fieldName);
                 }
             }
-            functionModuleKeys.put(alias, keysByTable);
-            functionModuleIgnores.put(alias, ignoresByTable);
+            if (strictByTable.isEmpty() && candidates.isEmpty()) {
+                // unreachable if keysPart was non-empty; defensive
+                throw new ConfigurationException("no usable key specifiers parsed in '" + raw + "'");
+            }
+            functionModuleStrictKeys.put(alias, strictByTable);
+            functionModuleKeyCandidates.put(alias, candidates);
         }
     }
 
@@ -795,8 +815,8 @@ public class SapConfiguration extends AbstractConfiguration {
                 ", functionModules=" + Arrays.toString(functionModules) +
                 ", functionModuleReadNames=" + functionModuleReadNames +
                 ", functionModuleTriggerNames=" + functionModuleTriggerNames +
-                ", functionModuleKeys=" + functionModuleKeys +
-                ", functionModuleIgnores=" + functionModuleIgnores +
+                ", functionModuleStrictKeys=" + functionModuleStrictKeys +
+                ", functionModuleKeyCandidates=" + functionModuleKeyCandidates +
                 ", hideIndirectActivitygroups=" + hideIndirectActivitygroups +
                 ", nonFatalErrorCodes='" + Arrays.toString(nonFatalErrorCodes) +
                 ", pwdChangeErrorIsFatal=" + pwdChangeErrorIsFatal +
@@ -1252,14 +1272,21 @@ public class SapConfiguration extends AbstractConfiguration {
         return functionModuleTriggerNames;
     }
 
-    /** Parsed: alias -&gt; (output table name -&gt; user-specified :KEY field overrides). */
-    public Map<String, Map<String, List<String>>> getFunctionModuleKeys() {
-        return functionModuleKeys;
+    /**
+     * Parsed: alias -&gt; (output table name -&gt; strict {@code <table>:<field>} key field assignments).
+     * These take precedence over {@link #getFunctionModuleKeyCandidates()}.
+     */
+    public Map<String, Map<String, List<String>>> getFunctionModuleStrictKeys() {
+        return functionModuleStrictKeys;
     }
 
-    /** Parsed: alias -&gt; (output table name -&gt; user-specified :IGNORE field overrides). */
-    public Map<String, Map<String, List<String>>> getFunctionModuleIgnores() {
-        return functionModuleIgnores;
+    /**
+     * Parsed: alias -&gt; alias-wide candidate key field names (the bare {@code <field>} entries from the
+     * {@code keys} clause, in declaration order). For an output table without a strict assignment,
+     * the connector picks the first candidate whose name appears in that table's fields.
+     */
+    public Map<String, List<String>> getFunctionModuleKeyCandidates() {
+        return functionModuleKeyCandidates;
     }
 
     @ConfigurationProperty(order = 40, displayMessageKey = "sap.config.tableReadFunction",
