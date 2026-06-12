@@ -359,6 +359,17 @@ public class SapResourceLiveTest {
                 "expected E_PA0000.PERNR (PERNR candidate match); got attributes: " + attrs);
         assertTrue(attrs.contains("E_PA1001.OBJID"),
                 "expected E_PA1001.OBJID (OBJID fallback for the relationships table); got: " + attrs);
+
+        // The READ FM call (Z_IDM_READ_P with no I_PERNR -> all P objects) must return at least one
+        // shadow, with a populated PERNR on the master infotype. This exercises the full path:
+        // FM introspection -> JCo invocation -> per-table row grouping by resolved key -> shadow emit.
+        List<String> persons = searchObjectNames(oid, "ri:PERSON");
+        LOG.info("PERSON shadows returned: {0}", persons.size());
+        assertFalse(persons.isEmpty(), "Z_IDM_READ_P should return at least one P object from J11");
+        List<String> pernrs = searchAttributeValues(oid, "ri:PERSON", "E_PA0000.PERNR");
+        LOG.info("E_PA0000.PERNR values returned: {0}", pernrs.size());
+        assertFalse(pernrs.isEmpty(),
+                "expected at least one PERNR on the returned PERSON shadows - row grouping or value extraction broke");
     }
 
     // --- resource lifecycle helpers --------------------------------------------------------------
