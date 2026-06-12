@@ -180,6 +180,14 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
          * fetches all and post-filters in memory.
          */
         String readKeyInputParam;
+        /** Auto-detected TYPE_DATE import parameter on the TRIGGER FM (null if no trigger). */
+        String triggerDateParam;
+        /** Auto-detected TYPE_TIME import parameter on the TRIGGER FM (null if absent or no trigger). */
+        String triggerTimeParam;
+        /** The single TABLES parameter on the TRIGGER FM (null if no trigger). */
+        String triggerOutputTable;
+        /** First CHAR/NUM/STRING field of the trigger output table - holds the changed OBJID. */
+        String triggerKeyColumn;
         FunctionModuleMetadata(String alias, String readFmName) {
             this.alias = alias;
             this.readFmName = readFmName;
@@ -330,7 +338,7 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
             this.destination.ping();
             if (configuration.getTestBapiFunctionPermission()) {
 
-                // (1) Hardcoded list of BAPIs the connector always (potentially) needs. Conditional
+                // Hardcoded list of BAPIs the connector always (potentially) needs. Conditional
                 // skips: _TRANSACTION_ when useTransaction=false, and SUSR_GET_ADMIN_USER_LOGIN_INFO
                 // when alsoReadLoginInfo=false. Everything else stays in the probe because midPoint
                 // can reach any of these code paths during create/update/delete/password.
@@ -345,7 +353,7 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                     }
                 }
 
-                // (2) The actually-configured table-read FM. Replaces the previously hardcoded
+				// The actually-configured table-read FM. Replaces the previously hardcoded
                 // RFC_GET_TABLE_ENTRIES check so a resource that opted into RFC_READ_TABLE /
                 // BBP_RFC_READ_TABLE / a custom Z-FM gets its real FM probed, not the legacy one.
                 String tableReadFn = configuration.getTableReadFunction();
@@ -353,11 +361,25 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                     notFoundFunctions.add(tableReadFn + " (configured tableReadFunction)");
                 }
 
-                if (!notFoundFunctions.isEmpty()) {
-                    throw new ConfigurationException("these BAPI functions are not accessible: " + notFoundFunctions);
+                // Configured function modules from <cfg:functionModules>. READ FM is mandatory per
+                // alias; TRIGGER FM is optional and only present when sync is wanted.
+                for (Map.Entry<String, String> e : configuration.getFunctionModuleReadNames().entrySet()) {
+                    if (this.destination.getRepository().getFunction(e.getValue()) == null) {
+                        notFoundFunctions.add(e.getValue() + " (READ FM, alias '" + e.getKey() + "')");
+                    }
+                }
+                for (Map.Entry<String, String> e : configuration.getFunctionModuleTriggerNames().entrySet()) {
+                    if (this.destination.getRepository().getFunction(e.getValue()) == null) {
+                        notFoundFunctions.add(e.getValue() + " (TRIGGER FM, alias '" + e.getKey() + "')");
+                    }
                 }
 
-                // (3) Probe read access to every SAP table the resource will actually touch:
+                if (notFoundFunctions.size() > 0) {
+                    throw new ConfigurationException("these BAPI / function-module names are not accessible: "
+                            + notFoundFunctions);
+                }
+
+                // Probe read access to every SAP table the resource will actually touch:
                 // every <cfg:tables> alias, every <cfg:subTables> entry, and - in RFC_READ_TABLE
                 // mode - DD03L (the data dictionary used for column metadata / key discovery).
                 // In RFC_READ_TABLE mode the per-table WHERE clause is applied so syntax / unknown
@@ -560,6 +582,10 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
 
             meta.readKeyInputParam = detectReadKeyInputParam(read, readFmName, alias);
 
+            if (meta.triggerFmName != null) {
+                introspectTriggerFm(meta);
+            }
+
             AttributeInfoBuilder uidAib = new AttributeInfoBuilder(Uid.NAME);
             uidAib.setRequired(true);
             objClassBuilder.addAttributeInfo(uidAib.build());
@@ -569,7 +595,7 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
 
             builder.defineObjectClass(objClassBuilder.build());
             functionModuleMetadata.put(alias, meta);
-            LOG.ok("Function-module object class '{0}' built from {1}: {2} output table(s), keys={3}",
+            LOG.ok("Function-module object class ''{0}'' built from {1}: {2} output table(s), keys={3}",
                     alias, readFmName, meta.outputTables.size(), meta.perTableKeys);
         }
     }
@@ -605,6 +631,70 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
     }
 
     /**
+     * Resolves the TRIGGER FM and auto-detects (a) the DATE input parameter, (b) the optional TIME
+     * input parameter, (c) the single output table, and (d) the column inside it that holds the
+     * changed OBJID. All non-optional pieces missing -> {@link ConfigurationException} at init time.
+     */
+    private void introspectTriggerFm(FunctionModuleMetadata meta) {
+        JCoFunction trigger;
+        try {
+            trigger = destination.getRepository().getFunction(meta.triggerFmName);
+        } catch (JCoException jce) {
+            throw new ConnectorIOException("Error resolving TRIGGER function module '" + meta.triggerFmName
+                    + "' (alias '" + meta.alias + "') in SAP repository: " + jce.getMessage(), jce);
+        }
+        if (trigger == null) {
+            throw new ConfigurationException("TRIGGER function module '" + meta.triggerFmName
+                    + "' (alias '" + meta.alias + "') not found in SAP repository");
+        }
+        JCoParameterList imports = trigger.getImportParameterList();
+        if (imports != null) {
+            JCoListMetaData md = imports.getListMetaData();
+            for (int i = 0; i < md.getFieldCount(); i++) {
+                int type = md.getType(i);
+                if (meta.triggerDateParam == null && type == JCoMetaData.TYPE_DATE) {
+                    meta.triggerDateParam = md.getName(i);
+                } else if (meta.triggerTimeParam == null && type == JCoMetaData.TYPE_TIME) {
+                    meta.triggerTimeParam = md.getName(i);
+                }
+            }
+        }
+        if (meta.triggerDateParam == null) {
+            throw new ConfigurationException("TRIGGER function module '" + meta.triggerFmName
+                    + "' (alias '" + meta.alias + "') has no TYPE_DATE import parameter - "
+                    + "cannot drive sync without a date floor input");
+        }
+        JCoParameterList tables = trigger.getTableParameterList();
+        JCoListMetaData tablesMd = tables == null ? null : tables.getListMetaData();
+        if (tablesMd == null || tablesMd.getFieldCount() == 0) {
+            throw new ConfigurationException("TRIGGER function module '" + meta.triggerFmName
+                    + "' (alias '" + meta.alias + "') has no TABLES output - cannot read changed OBJIDs");
+        }
+        if (tablesMd.getFieldCount() > 1) {
+            LOG.warn("TRIGGER FM ''{0}'' (alias ''{1}'') has {2} TABLES outputs; using the first (''{3}'')",
+                    meta.triggerFmName, meta.alias, tablesMd.getFieldCount(), tablesMd.getName(0));
+        }
+        meta.triggerOutputTable = tablesMd.getName(0);
+        JCoRecordMetaData rmd = tables.getTable(meta.triggerOutputTable).getRecordMetaData();
+        for (int f = 0; f < rmd.getFieldCount(); f++) {
+            int type = rmd.getType(f);
+            if (type == JCoMetaData.TYPE_CHAR || type == JCoMetaData.TYPE_NUM
+                    || type == JCoMetaData.TYPE_STRING) {
+                meta.triggerKeyColumn = rmd.getName(f);
+                break;
+            }
+        }
+        if (meta.triggerKeyColumn == null) {
+            throw new ConfigurationException("TRIGGER FM '" + meta.triggerFmName + "' (alias '" + meta.alias
+                    + "') output table " + meta.triggerOutputTable
+                    + " has no CHAR/NUM/STRING column to use as the changed-OBJID key");
+        }
+        LOG.ok("Trigger FM ''{0}'' for alias ''{1}'': dateParam={2}, timeParam={3}, outputTable={4}, keyColumn={5}",
+                meta.triggerFmName, meta.alias, meta.triggerDateParam, meta.triggerTimeParam,
+                meta.triggerOutputTable, meta.triggerKeyColumn);
+    }
+
+    /**
      * Returns the name of the first <em>optional</em> import parameter of the READ FM whose JCo type
      * is CHAR / NUM / STRING - the one to set for find-by-key. Returns null if no such parameter
      * exists (find-by-key then falls back to fetch-all + in-memory equality filter).
@@ -623,12 +713,12 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
             if (type == JCoMetaData.TYPE_CHAR || type == JCoMetaData.TYPE_NUM
                     || type == JCoMetaData.TYPE_STRING) {
                 String name = md.getName(i);
-                LOG.ok("Function-module alias '{0}' ({1}): auto-detected key input parameter '{2}'",
+                LOG.ok("Function-module alias ''{0}'' ({1}): auto-detected key input parameter ''{2}''",
                         alias, readFmName, name);
                 return name;
             }
         }
-        LOG.ok("Function-module alias '{0}' ({1}): no optional CHAR/NUM/STRING import parameter - "
+        LOG.ok("Function-module alias ''{0}'' ({1}): no optional CHAR/NUM/STRING import parameter - "
                 + "find-by-key will fall back to fetch-all + in-memory filter", alias, readFmName);
         return null;
     }
@@ -665,102 +755,228 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
             if (isFindByKey && meta.readKeyInputParam != null) {
                 read.getImportParameterList().setValue(meta.readKeyInputParam, byNameEquals);
                 serverSideFiltered = true;
-                LOG.ok("function-module query on '{0}': server-side filter {1}='{2}'",
+                LOG.ok("function-module query on ''{0}'': server-side filter {1}=''{2}''",
                         alias, meta.readKeyInputParam, byNameEquals);
             } else {
-                LOG.ok("function-module query on '{0}': fetch-all (find-by-key={1}, hasKeyParam={2})",
+                LOG.ok("function-module query on ''{0}'': fetch-all (find-by-key={1}, hasKeyParam={2})",
                         alias, isFindByKey, meta.readKeyInputParam != null);
             }
 
             read.execute(destination);
 
-            // First pass: group rows by object key. Preserves declaration order across tables so
-            // multi-valued attributes come out in the FM's natural row order.
-            Map<String, Map<String, List<Map<String, String>>>> grouped = new LinkedHashMap<>();
-            for (String tableName : meta.outputTables) {
-                JCoTable table = read.getTableParameterList().getTable(tableName);
-                if (table.getNumRows() == 0) {
-                    continue;
-                }
-                List<String> keyCols = meta.perTableKeys.get(tableName);
-                JCoRecordMetaData rmd = table.getRecordMetaData();
-                table.firstRow();
-                do {
-                    String objectKey = concatenateKeyValues(table, keyCols);
-                    if (objectKey.isEmpty()) {
-                        continue;
-                    }
-                    if (isFindByKey && !serverSideFiltered && !objectKey.equals(byNameEquals)) {
-                        continue;
-                    }
-                    Map<String, String> row = new LinkedHashMap<>();
-                    for (int f = 0; f < rmd.getFieldCount(); f++) {
-                        String fieldName = rmd.getName(f);
-                        String value = table.getString(fieldName);
-                        if (value != null && !value.isEmpty()) {
-                            row.put(fieldName, value);
-                        }
-                    }
-                    grouped
-                            .computeIfAbsent(objectKey, k -> new LinkedHashMap<>())
-                            .computeIfAbsent(tableName, k -> new ArrayList<>())
-                            .add(row);
-                } while (table.nextRow());
-            }
+            Map<String, Map<String, List<Map<String, String>>>> grouped =
+                    groupReadFmRowsByObjectKey(meta, read, byNameEquals, serverSideFiltered);
 
-            // Second pass: one ConnectorObject per unique object key.
             int handled = 0;
             for (Map.Entry<String, Map<String, List<Map<String, String>>>> e : grouped.entrySet()) {
-                String objectKey = e.getKey();
-                Map<String, List<Map<String, String>>> perTableRows = e.getValue();
-
-                ConnectorObjectBuilder builder = new ConnectorObjectBuilder();
-                builder.setObjectClass(new ObjectClass(alias));
-                builder.setUid(objectKey);
-                builder.setName(objectKey);
-
-                // Walk tables in their FM declaration order so attribute groups are deterministic.
-                for (String tableName : meta.outputTables) {
-                    List<Map<String, String>> rows = perTableRows.get(tableName);
-                    if (rows == null || rows.isEmpty()) {
-                        continue; // absent attributes for tables with no rows on this object
-                    }
-                    // Per-field: collect parallel values across rows. Field declaration order
-                    // comes from the RecordMetaData; an empty list means every row had a null/empty
-                    // value for that field - we drop the attribute entirely in that case.
-                    Map<String, List<Object>> perField = new LinkedHashMap<>();
-                    for (Map<String, String> row : rows) {
-                        for (Map.Entry<String, String> fv : row.entrySet()) {
-                            perField.computeIfAbsent(fv.getKey(), k -> new ArrayList<>()).add(fv.getValue());
-                        }
-                    }
-                    for (Map.Entry<String, List<Object>> fv : perField.entrySet()) {
-                        builder.addAttribute(tableName + FM_SEPARATOR + fv.getKey(), fv.getValue());
-                    }
-                }
-
-                ConnectorObject object = builder.build();
+                ConnectorObject object = buildConnectorObjectFromRowGroup(meta, alias, e.getKey(), e.getValue());
                 if (query != null && query.getInMemoryFilter() != null
                         && !query.getInMemoryFilter().accept(object)) {
                     continue;
                 }
                 if (!handler.handle(object)) {
-                    LOG.ok("function-module query on '{0}': handler asked to stop after {1} objects",
+                    LOG.ok("function-module query on ''{0}'': handler asked to stop after {1} objects",
                             alias, handled + 1);
                     return;
                 }
                 handled++;
                 if (pageSize != null && pageSize > 0 && handled >= pageSize) {
-                    LOG.ok("function-module query on '{0}': reached pageSize {1}", alias, pageSize);
+                    LOG.ok("function-module query on ''{0}'': reached pageSize {1}", alias, pageSize);
                     return;
                 }
             }
-            LOG.ok("function-module query on '{0}': emitted {1} object(s) (from {2} row group(s))",
+            LOG.ok("function-module query on ''{0}'': emitted {1} object(s) (from {2} row group(s))",
                     alias, handled, grouped.size());
         } catch (JCoException e) {
             throw new ConnectorIOException("Error executing READ FM '" + meta.readFmName
                     + "' for alias '" + alias + "': " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Walks the READ FM's TABLES output and groups rows by object key, dropping rows whose
+     * concatenated key is empty. When {@code byNameEquals} is set and {@code serverSideFiltered}
+     * is false, also drops rows whose object key doesn't match (post-filter). Preserves output-table
+     * declaration order so multi-valued attributes come out in the FM's natural row order.
+     */
+    private static Map<String, Map<String, List<Map<String, String>>>> groupReadFmRowsByObjectKey(
+            FunctionModuleMetadata meta, JCoFunction read,
+            String byNameEquals, boolean serverSideFiltered) {
+        Map<String, Map<String, List<Map<String, String>>>> grouped = new LinkedHashMap<>();
+        for (String tableName : meta.outputTables) {
+            JCoTable table = read.getTableParameterList().getTable(tableName);
+            if (table.getNumRows() == 0) {
+                continue;
+            }
+            List<String> keyCols = meta.perTableKeys.get(tableName);
+            JCoRecordMetaData rmd = table.getRecordMetaData();
+            table.firstRow();
+            do {
+                String objectKey = concatenateKeyValues(table, keyCols);
+                if (objectKey.isEmpty()) {
+                    continue;
+                }
+                if (byNameEquals != null && !serverSideFiltered && !objectKey.equals(byNameEquals)) {
+                    continue;
+                }
+                Map<String, String> row = new LinkedHashMap<>();
+                for (int f = 0; f < rmd.getFieldCount(); f++) {
+                    String fieldName = rmd.getName(f);
+                    String value = table.getString(fieldName);
+                    if (value != null && !value.isEmpty()) {
+                        row.put(fieldName, value);
+                    }
+                }
+                grouped
+                        .computeIfAbsent(objectKey, k -> new LinkedHashMap<>())
+                        .computeIfAbsent(tableName, k -> new ArrayList<>())
+                        .add(row);
+            } while (table.nextRow());
+        }
+        return grouped;
+    }
+
+    /**
+     * Builds one {@link ConnectorObject} for {@code objectKey} given its already-grouped row data.
+     * Tables with no rows on this object don't contribute any attribute; fields with no value on
+     * a given row are already absent from the row map (handled in the grouping step).
+     */
+    private static ConnectorObject buildConnectorObjectFromRowGroup(FunctionModuleMetadata meta,
+            String alias, String objectKey, Map<String, List<Map<String, String>>> perTableRows) {
+        ConnectorObjectBuilder builder = new ConnectorObjectBuilder();
+        builder.setObjectClass(new ObjectClass(alias));
+        builder.setUid(objectKey);
+        builder.setName(objectKey);
+        for (String tableName : meta.outputTables) {
+            List<Map<String, String>> rows = perTableRows.get(tableName);
+            if (rows == null || rows.isEmpty()) {
+                continue;
+            }
+            Map<String, List<Object>> perField = new LinkedHashMap<>();
+            for (Map<String, String> row : rows) {
+                for (Map.Entry<String, String> fv : row.entrySet()) {
+                    perField.computeIfAbsent(fv.getKey(), k -> new ArrayList<>()).add(fv.getValue());
+                }
+            }
+            for (Map.Entry<String, List<Object>> fv : perField.entrySet()) {
+                builder.addAttribute(tableName + FM_SEPARATOR + fv.getKey(), fv.getValue());
+            }
+        }
+        return builder.build();
+    }
+
+    /**
+     * Polls the TRIGGER FM for OBJIDs modified at or after {@code fromToken}, then for each OBJID
+     * re-reads the full object via the READ FM and emits a {@code CREATE_OR_UPDATE} sync delta.
+     * All emitted deltas share the same token (SAP server time minus 1s, mirroring the
+     * {@link #getLatestSyncToken} pattern) - the trigger FM doesn't return per-OBJID timestamps so
+     * we can't watermark deltas individually. Idempotent: re-running with the same fromToken
+     * re-emits the same set of deltas.
+     */
+    private void executeFunctionModuleSync(String alias, SyncToken syncToken, SyncResultsHandler handler) {
+        FunctionModuleMetadata meta = functionModuleMetadata.get(alias);
+        if (meta == null) {
+            throw new IllegalStateException("no cached metadata for function-module alias '" + alias + "'");
+        }
+        if (meta.triggerFmName == null) {
+            throw new UnsupportedOperationException("sync on function-module-backed object class '"
+                    + alias + "' requires a TRIGGER function module; none is configured (add 'trigger <FM>'"
+                    + " to the functionModules entry)");
+        }
+        Date fromToken;
+        if (syncToken != null && syncToken.getValue() instanceof Long) {
+            fromToken = new Date((Long) syncToken.getValue());
+        } else {
+            // Initial poll: anchor before any conceivable SAP change date.
+            fromToken = new Date(0L);
+            LOG.warn("sync on ''{0}'': syncToken absent or not Long ({1}); using epoch as floor", alias, syncToken);
+        }
+
+        try {
+            JCoFunction trigger = destination.getRepository().getFunction(meta.triggerFmName);
+            if (trigger == null) {
+                throw new ConnectorIOException("TRIGGER function module '" + meta.triggerFmName
+                        + "' (alias '" + alias + "') not found in SAP repository at sync time");
+            }
+            trigger.getImportParameterList().setValue(meta.triggerDateParam, SAP_DATS.format(fromToken));
+            if (meta.triggerTimeParam != null) {
+                trigger.getImportParameterList().setValue(meta.triggerTimeParam, SAP_TIMS.format(fromToken));
+            }
+            LOG.ok("sync on ''{0}'': calling TRIGGER FM {1} with {2}=''{3}'' {4}={5}",
+                    alias, meta.triggerFmName, meta.triggerDateParam, SAP_DATS.format(fromToken),
+                    meta.triggerTimeParam == null ? "(no time param)" : meta.triggerTimeParam,
+                    meta.triggerTimeParam == null ? "-" : SAP_TIMS.format(fromToken));
+            trigger.execute(destination);
+
+            Set<String> changedKeys = new LinkedHashSet<>();
+            JCoTable out = trigger.getTableParameterList().getTable(meta.triggerOutputTable);
+            if (out.getNumRows() > 0) {
+                out.firstRow();
+                do {
+                    String value = out.getString(meta.triggerKeyColumn);
+                    if (value != null && !value.isEmpty()) {
+                        changedKeys.add(value);
+                    }
+                } while (out.nextRow());
+            }
+            LOG.info("sync on ''{0}'': TRIGGER FM returned {1} changed key(s) since {2}",
+                    alias, changedKeys.size(), fromToken);
+
+            // Single token for every delta in this batch (see method-level note).
+            Date serverNow = getServerTime();
+            long tokenMillis = (serverNow != null ? serverNow.getTime() : System.currentTimeMillis()) - 1000L;
+            SyncToken nextToken = new SyncToken(tokenMillis);
+
+            int emitted = 0;
+            for (String key : changedKeys) {
+                ConnectorObject object = readOneByObjectKey(meta, alias, key);
+                if (object == null) {
+                    LOG.warn("sync on ''{0}'': TRIGGER FM reported key {1} but READ FM returned no rows;"
+                            + " skipping (deleted between trigger and read?)", alias, key);
+                    continue;
+                }
+                SyncDeltaBuilder db = new SyncDeltaBuilder();
+                db.setDeltaType(SyncDeltaType.CREATE_OR_UPDATE);
+                db.setToken(nextToken);
+                db.setUid(new Uid(key));
+                db.setObject(object);
+                if (!handler.handle(db.build())) {
+                    LOG.ok("sync on ''{0}'': handler asked to stop after {1} deltas", alias, emitted + 1);
+                    return;
+                }
+                emitted++;
+            }
+            LOG.info("sync on ''{0}'': emitted {1} CREATE_OR_UPDATE delta(s) with token {2}",
+                    alias, emitted, nextToken);
+        } catch (JCoException e) {
+            throw new ConnectorIOException("Error during sync on alias '" + alias + "' via TRIGGER FM '"
+                    + meta.triggerFmName + "': " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Re-reads one FM-backed object by its key. Returns null if the READ FM returns no rows for the
+     * key (object likely deleted between the trigger and the read).
+     */
+    private ConnectorObject readOneByObjectKey(FunctionModuleMetadata meta, String alias, String objectKey)
+            throws JCoException {
+        JCoFunction read = destination.getRepository().getFunction(meta.readFmName);
+        if (read == null) {
+            throw new ConnectorIOException("READ function module '" + meta.readFmName
+                    + "' (alias '" + alias + "') not found in SAP repository");
+        }
+        boolean serverSideFiltered = meta.readKeyInputParam != null;
+        if (serverSideFiltered) {
+            read.getImportParameterList().setValue(meta.readKeyInputParam, objectKey);
+        }
+        read.execute(destination);
+        Map<String, Map<String, List<Map<String, String>>>> grouped =
+                groupReadFmRowsByObjectKey(meta, read, objectKey, serverSideFiltered);
+        Map<String, List<Map<String, String>>> perTable = grouped.get(objectKey);
+        if (perTable == null) {
+            return null;
+        }
+        return buildConnectorObjectFromRowGroup(meta, alias, objectKey, perTable);
     }
 
     private static String concatenateKeyValues(JCoTable row, List<String> keyCols) {
@@ -2853,9 +3069,15 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
             } catch (Exception e) {
                 throw new ConnectorIOException(e.getMessage(), e);
             }
-        } else {
-            throw new UnsupportedOperationException("Unsupported object class " + objectClass);
+            return;
         }
+        for (String alias : functionModuleMetadata.keySet()) {
+            if (objectClass.is(alias)) {
+                executeFunctionModuleSync(alias, syncToken, syncResultsHandler);
+                return;
+            }
+        }
+        throw new UnsupportedOperationException("Unsupported object class " + objectClass);
     }
 
     private void syncUser(SyncToken token, SyncResultsHandler handler, OperationOptions options) throws JCoException, ParseException, TransformerException, ParserConfigurationException {
@@ -2951,29 +3173,40 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
     @Override
     public SyncToken getLatestSyncToken(ObjectClass objectClass) {
         if (objectClass.is(configuration.getAccountClassName())) {    // __ACCOUNT__
-
-            // Use the SAP server time as the high-water mark so it is directly comparable with the users'
-            // server-side MODDATE/MODTIME (no client/server clock or timezone skew). Fall back to the local
-            // clock only when GET_SYSTEM_TIME_REMOTE is unavailable.
-            Date now = getServerTime();
-            if (now == null) {
-                LOG.warn("GET_SYSTEM_TIME_REMOTE not available, falling back to local time for SyncToken");
-                Calendar local = new GregorianCalendar();
-                local.set(Calendar.MILLISECOND, 0); // we don't have milisecond precision from SAP in LASTMODIFIED
-                now = local.getTime();
-            }
-            // Take the high-water mark one second BEFORE the server time. MODTIME has only second
-            // precision and the change comparison is strict (lastModification.after(token)), so a change
-            // happening in the same second as this token would otherwise be missed on the next poll. The
-            // one-second overlap only causes a few changes to be re-read, which is harmless (sync is idempotent).
-            long tokenMillis = now.getTime() - 1000L;
-            SyncToken syncToken = new SyncToken(tokenMillis);
-            LOG.info("returning SyncToken: {0} ({1}, server time {2})", syncToken, new Date(tokenMillis), now);
-            return syncToken;
-
-        } else {
-            throw new UnsupportedOperationException("Unsupported object class " + objectClass);
+            return serverTimeMinusOneSecondToken("__ACCOUNT__");
         }
+        for (FunctionModuleMetadata meta : functionModuleMetadata.values()) {
+            if (objectClass.is(meta.alias)) {
+                if (meta.triggerFmName == null) {
+                    throw new UnsupportedOperationException("sync on function-module-backed object class '"
+                            + meta.alias + "' requires a TRIGGER function module; none is configured");
+                }
+                return serverTimeMinusOneSecondToken(meta.alias);
+            }
+        }
+        throw new UnsupportedOperationException("Unsupported object class " + objectClass);
+    }
+
+    /**
+     * SAP server time minus one second, packaged as a SyncToken. Server-side time is preferred so
+     * the token is directly comparable with server-side modification timestamps without clock skew.
+     * The one-second overlap covers SAP's second-precision modification timestamps - a change at
+     * exactly the token's second would otherwise be missed on the next poll, since the comparison
+     * is strict-after. Sync is idempotent, so re-reading a few changes is harmless.
+     */
+    private SyncToken serverTimeMinusOneSecondToken(String scope) {
+        Date now = getServerTime();
+        if (now == null) {
+            LOG.warn("GET_SYSTEM_TIME_REMOTE not available, falling back to local time for SyncToken ({0})", scope);
+            Calendar local = new GregorianCalendar();
+            local.set(Calendar.MILLISECOND, 0);
+            now = local.getTime();
+        }
+        long tokenMillis = now.getTime() - 1000L;
+        SyncToken syncToken = new SyncToken(tokenMillis);
+        LOG.info("returning SyncToken for {0}: {1} ({2}, server time {3})",
+                scope, syncToken, new Date(tokenMillis), now);
+        return syncToken;
     }
 
     /**
