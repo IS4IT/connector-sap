@@ -85,8 +85,18 @@ public class AssociationSpec {
         return targetField;
     }
 
-    /** Optional reverse-direction attribute name on the target class (null when no {@code reverse}
-     *  clause was given - forward-only association). */
+    /**
+     * Optional reverse-direction attribute name on the target class (null when no {@code reverse}
+     * clause was given - forward-only association).
+     *
+     * <p>v1 limitation: when set, the connector adds the reverse {@code ConnectorObjectReference}
+     * attribute to the target class's schema (so midPoint understands the relationship from the
+     * target side and the GUI can offer navigation), but does NOT populate values. The forward
+     * direction (source -&gt; target) carries the live data; reverse navigation goes through a
+     * query on the source class. Reverse-value population is deferred to a future version because
+     * cheap server-side lookups only exist for table-backed sources, while USER and FM-backed
+     * sources would need substantial new code paths.
+     */
     public String getReverseName() {
         return reverseName;
     }
