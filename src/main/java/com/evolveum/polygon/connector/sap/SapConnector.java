@@ -956,7 +956,7 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
      * Tables with no rows on this object don't contribute any attribute; fields with no value on
      * a given row are already absent from the row map (handled in the grouping step).
      */
-    private static ConnectorObject buildConnectorObjectFromRowGroup(FunctionModuleMetadata meta,
+    private ConnectorObject buildConnectorObjectFromRowGroup(FunctionModuleMetadata meta,
             String alias, String objectKey, Map<String, List<Map<String, String>>> perTableRows) {
         ConnectorObjectBuilder builder = new ConnectorObjectBuilder();
         builder.setObjectClass(new ObjectClass(alias));
@@ -977,7 +977,69 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                 builder.addAttribute(tableName + FM_SEPARATOR + fv.getKey(), fv.getValue());
             }
         }
+        addFunctionModuleAssociationReferences(alias, builder, perTableRows);
         return builder.build();
+    }
+
+    /**
+     * For every {@link AssociationSpec} whose source is the given FM-backed alias, walks the rows of
+     * the source table (parsed from the spec's source field as {@code <outputTable>.<field>}) and
+     * emits one {@code ConnectorObjectReference} per non-empty key value. Multiple rows in the same
+     * output table contribute multiple references on the multi-valued attribute. {@code with} clause
+     * fields are pulled from the same row alongside the identifier.
+     */
+    private void addFunctionModuleAssociationReferences(String classAlias,
+            ConnectorObjectBuilder builder, Map<String, List<Map<String, String>>> perTableRows) {
+        Map<String, AssociationSpec> specs = configuration.getAssociationSpecs();
+        if (specs.isEmpty()) {
+            return;
+        }
+        for (AssociationSpec spec : specs.values()) {
+            if (!classAlias.equals(spec.getSourceClass())) {
+                continue;
+            }
+            int dot = spec.getSourceField().indexOf('.');
+            if (dot < 0) {
+                LOG.warn("association ''{0}'' on FM-backed alias ''{1}'': source field ''{2}'' has no"
+                        + " '.<field>' suffix - FM-backed sources expect '<outputTable>.<field>'."
+                        + " Skipping.",
+                        spec.getName(), classAlias, spec.getSourceField());
+                continue;
+            }
+            String outputTable = spec.getSourceField().substring(0, dot);
+            String keyField = spec.getSourceField().substring(dot + 1);
+            if (keyField.contains(".")) {
+                LOG.warn("association ''{0}'' on FM-backed alias ''{1}'': source field ''{2}'' has too"
+                        + " many dots. Skipping.",
+                        spec.getName(), classAlias, spec.getSourceField());
+                continue;
+            }
+            List<Map<String, String>> rows = perTableRows.get(outputTable);
+            if (rows == null || rows.isEmpty()) {
+                continue;
+            }
+            List<ConnectorObjectReference> refs = new ArrayList<>();
+            for (Map<String, String> row : rows) {
+                String keyValue = row.get(keyField);
+                if (keyValue == null || keyValue.isEmpty()) {
+                    continue;
+                }
+                Set<Attribute> attrs = new LinkedHashSet<>();
+                attrs.add(new Name(keyValue));
+                for (String fld : spec.getWithFields()) {
+                    String v = row.get(fld);
+                    if (v != null && !v.isEmpty()) {
+                        attrs.add(AttributeBuilder.build(fld, v));
+                    }
+                }
+                ConnectorObjectIdentification id = new ConnectorObjectIdentification(
+                        new ObjectClass(spec.getTargetClass()), attrs);
+                refs.add(new ConnectorObjectReference(id));
+            }
+            if (!refs.isEmpty()) {
+                builder.addAttribute(AttributeBuilder.build(spec.getName(), refs));
+            }
+        }
     }
 
     /**

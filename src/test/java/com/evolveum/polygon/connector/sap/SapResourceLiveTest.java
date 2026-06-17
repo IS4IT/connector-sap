@@ -459,6 +459,44 @@ public class SapResourceLiveTest {
                 "expected at least one PARENTROLE shadow to carry a parentRole reference resolved to an ACTIVITYGROUP shadow");
     }
 
+    /**
+     * A {@code <cfg:associations>} entry whose source is a function-module-backed alias must emit
+     * a {@code ConnectorObjectReference} per non-empty source-field row. Uses
+     * {@code PERSON.E_PA0000.UNAME -> USER.USERNAME as modifiedBy} - every E_PA0000 row carries
+     * the SAP user that last modified the infotype record, so the association is naturally
+     * exercised against real J11 data.
+     */
+    @Test
+    public void nativeAssociationAppearsOnFunctionModuleBackedClass() throws Exception {
+        assumeTrue(rigAvailable, "midPoint test rig not available - skipping");
+
+        String config = "            <cfg:useNativeClassNames>true</cfg:useNativeClassNames>\n"
+                + "            <cfg:functionModules>"
+                + xmlText("Z_IDM_READ_P as PERSON keys PERNR,OBJID trigger Z_IDM_TRIGGER_P")
+                + "</cfg:functionModules>\n"
+                + "            <cfg:associations>"
+                + xmlText("PERSON.E_PA0000.UNAME -> USER.USERNAME as modifiedBy")
+                + "</cfg:associations>\n";
+        String oid = createResourceWithConfig("zz-test-sap-assoc-person-modby", config);
+        testResource(oid);
+
+        Set<String> classes = generatedObjectClasses(oid);
+        LOG.info("FM-backed association -> object classes: {0}", classes);
+        assertTrue(classes.contains("PERSON"), "PERSON class missing: " + classes);
+
+        TreeSet<String> personAttrs = generatedAttributes(oid, "PERSON");
+        assertTrue(personAttrs.contains("modifiedBy"),
+                "missing 'modifiedBy' native association attribute on PERSON; got attrs sample: "
+                        + personAttrs.stream().limit(20).toList());
+
+        // PERSON 00000001's E_PA0000.UNAME = 'IDMADMIN' (verified previously) - the reference must
+        // surface with that targetName regardless of whether midPoint can resolve it to a USER shadow.
+        List<String> modByTargets = searchAttributeChildText(oid, "ri:PERSON", "modifiedBy", "targetName");
+        LOG.info("modifiedBy targetName values: {0}", modByTargets);
+        assertFalse(modByTargets.isEmpty(),
+                "expected at least one PERSON shadow to carry a modifiedBy reference");
+    }
+
     // --- resource lifecycle helpers --------------------------------------------------------------
 
     /**
