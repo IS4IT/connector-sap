@@ -1568,6 +1568,8 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                         }
                     }
 
+                    addTableAssociationReferences(alias, builder, rootValues);
+
                     ConnectorObject build = builder.build();
                     LOG.ok("ConnectorObject: {0}", build);
 
@@ -1625,6 +1627,27 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                 for (String rootField : subTable.getRootFieldReferences()) {
                     if (!outputFields.contains(rootField)) {
                         outputFields.add(rootField);
+                    }
+                }
+            }
+
+            // Native associations whose source is this table-backed alias need their source field
+            // and any 'with' clause fields on every row. RFC_READ_TABLE is field-selective, so the
+            // outputFields list has to grow to include them - otherwise the row map won't carry the
+            // values and addTableAssociationReferences would emit nothing.
+            for (AssociationSpec spec : configuration.getAssociationSpecs().values()) {
+                if (!alias.equals(spec.getSourceClass())) {
+                    continue;
+                }
+                if (spec.getSourceField().contains(".")) {
+                    continue;
+                }
+                if (!outputFields.contains(spec.getSourceField())) {
+                    outputFields.add(spec.getSourceField());
+                }
+                for (String fld : spec.getWithFields()) {
+                    if (!outputFields.contains(fld)) {
+                        outputFields.add(fld);
                     }
                 }
             }
@@ -1688,6 +1711,8 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                         }
                     }
                 }
+
+                addTableAssociationReferences(alias, builder, row);
 
                 ConnectorObject build = builder.build();
                 LOG.ok("ConnectorObject: {0}", build);
@@ -2333,6 +2358,50 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
         }
     }
     
+    /**
+     * For every {@link AssociationSpec} whose source is the given table-backed alias, looks up the
+     * spec's {@code sourceField} (a single column name for table sources, since the source row IS
+     * the object) in the just-read row and emits one {@code ConnectorObjectReference}. The optional
+     * {@code with} fields are pulled from the same row and added alongside the identifier on the
+     * {@link ConnectorObjectIdentification}, so per-row association metadata flows as ConnId 1.6
+     * attributes-on-association values.
+     *
+     * <p>Specs whose {@code sourceField} contains a dot are for USER ({@code <table>.<keyField>})
+     * or for FM-backed sources ({@code <outputTable>.<field>}) and are handled elsewhere; they are
+     * skipped here.
+     */
+    private void addTableAssociationReferences(String classAlias, ConnectorObjectBuilder builder,
+            Map<String, String> rowValues) {
+        Map<String, AssociationSpec> specs = configuration.getAssociationSpecs();
+        if (specs.isEmpty()) {
+            return;
+        }
+        for (AssociationSpec spec : specs.values()) {
+            if (!classAlias.equals(spec.getSourceClass())) {
+                continue;
+            }
+            if (spec.getSourceField().contains(".")) {
+                continue;
+            }
+            String keyValue = rowValues.get(spec.getSourceField());
+            if (keyValue == null || keyValue.isEmpty()) {
+                continue;
+            }
+            Set<Attribute> attrs = new LinkedHashSet<>();
+            attrs.add(new Name(keyValue));
+            for (String fld : spec.getWithFields()) {
+                String v = rowValues.get(fld);
+                if (v != null && !v.isEmpty()) {
+                    attrs.add(AttributeBuilder.build(fld, v));
+                }
+            }
+            ConnectorObjectIdentification id = new ConnectorObjectIdentification(
+                    new ObjectClass(spec.getTargetClass()), attrs);
+            builder.addAttribute(AttributeBuilder.build(spec.getName(),
+                    Collections.singletonList(new ConnectorObjectReference(id))));
+        }
+    }
+
     /**
      * For every {@link AssociationSpec} whose source is the USER class, looks up the corresponding
      * BAPI_USER_GET_DETAIL table parameter (from the spec's source field, parsed as

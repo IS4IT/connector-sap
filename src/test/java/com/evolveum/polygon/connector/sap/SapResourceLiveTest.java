@@ -420,6 +420,45 @@ public class SapResourceLiveTest {
                 "expected at least one USER shadow to carry ACTGROUPS references resolved to an ACTIVITYGROUP shadow");
     }
 
+    /**
+     * A {@code <cfg:associations>} entry whose source is a table-backed alias must emit a
+     * {@code ConnectorObjectReference} per row read from that table. Uses {@code AGR_DEFINE.PARENT_AGR}
+     * as a self-reference - composite SAP roles have a non-empty {@code PARENT_AGR} pointing at the
+     * parent role's {@code AGR_NAME}, so the association is naturally exercised against real data.
+     */
+    @Test
+    public void nativeAssociationAppearsOnTableBackedClass() throws Exception {
+        assumeTrue(rigAvailable, "midPoint test rig not available - skipping");
+
+        // Template already declares 'AGR_DEFINE as ACTIVITYGROUP'. Narrow with a WHERE clause to
+        // keep the query cheap, then add the self-referential association.
+        String config = "            <cfg:useNativeClassNames>true</cfg:useNativeClassNames>\n"
+                + "            <cfg:tables>"
+                + xmlText("AGR_DEFINE as PARENTROLE WHERE PARENT_AGR <> ''")
+                + "</cfg:tables>\n"
+                + "            <cfg:associations>"
+                + xmlText("PARENTROLE.PARENT_AGR -> ACTIVITYGROUP.AGR_NAME as parentRole")
+                + "</cfg:associations>\n";
+        String oid = createResourceWithConfig("zz-test-sap-assoc-parentrole", config);
+        testResource(oid);
+
+        Set<String> classes = generatedObjectClasses(oid);
+        LOG.info("table-backed association -> object classes: {0}", classes);
+        assertTrue(classes.contains("PARENTROLE"), "PARENTROLE class missing: " + classes);
+
+        TreeSet<String> parentRoleAttrs = generatedAttributes(oid, "PARENTROLE");
+        assertTrue(parentRoleAttrs.contains("parentRole"),
+                "missing 'parentRole' native association attribute on PARENTROLE; got: " + parentRoleAttrs);
+
+        // Every PARENTROLE row has a non-empty PARENT_AGR (we filtered with WHERE), so every shadow
+        // must carry exactly one parentRole reference pointing at an ACTIVITYGROUP.
+        List<String> parentTargets = searchAttributeChildText(oid, "ri:PARENTROLE", "parentRole", "targetName");
+        LOG.info("parentRole targetName values: {0} (sample: {1})", parentTargets.size(),
+                parentTargets.stream().distinct().limit(5).toList());
+        assertFalse(parentTargets.isEmpty(),
+                "expected at least one PARENTROLE shadow to carry a parentRole reference resolved to an ACTIVITYGROUP shadow");
+    }
+
     // --- resource lifecycle helpers --------------------------------------------------------------
 
     /**
