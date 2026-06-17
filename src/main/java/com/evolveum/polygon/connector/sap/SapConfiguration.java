@@ -196,6 +196,13 @@ public class SapConfiguration extends AbstractConfiguration {
     /** matches the optional " trigger <FM>" in a function-module definition */
     private static final Pattern FM_TRIGGER_PATTERN = Pattern.compile("(?i)\\s+trigger\\s+");
 
+    /** matches the mandatory " as <NAME>" clause head in an association definition */
+    private static final Pattern ASSOC_AS_PATTERN = Pattern.compile("(?i)\\s+as\\s+");
+    /** matches the optional " reverse <REVNAME>" clause head in an association definition */
+    private static final Pattern ASSOC_REVERSE_PATTERN = Pattern.compile("(?i)\\s+reverse\\s+");
+    /** matches the optional " with <field>[,<field>...]" clause head in an association definition */
+    private static final Pattern ASSOC_WITH_PATTERN = Pattern.compile("(?i)\\s+with\\s+");
+
     /**
      * Defines additional tables, that should be queried for each table result.
      * <br/>
@@ -351,6 +358,30 @@ public class SapConfiguration extends AbstractConfiguration {
     private Map<String, List<String>> functionModuleKeyCandidates = new LinkedHashMap<>();
 
     /**
+     * Declares native ConnId 1.6 {@code ConnectorObjectReference}-based associations between object
+     * classes managed by this connector. Each value:
+     * <pre>{@code <sourceClass>.<sourceField> -> <targetClass>.<targetField> as <NAME>
+     *                                 [reverse <REVNAME>] [with <field1>, <field2>, ...]}</pre>
+     * Source and target classes can be {@code USER}, any {@code <cfg:tables>} alias, or any
+     * {@code <cfg:functionModules>} alias. {@code <sourceField>} is the dot-separated path within
+     * the source row to the identifier field (e.g. {@code ACTIVITYGROUPS.AGR_NAME} on USER,
+     * {@code E_PA0001.PLANS} on an FM-backed source, or just a column name on a table-backed source).
+     *
+     * <p>An empty list (the default) preserves today's behaviour: roles/profiles/groups are exposed
+     * only as the legacy multi-valued XML/key string attributes. Every line in {@code associations}
+     * adds one native reference attribute (and optionally a reverse attribute on the target) on top
+     * of - or instead of, when the {@code <NAME>} collides with a legacy attribute - the existing
+     * schema. Per-row metadata fields are opt-in via the {@code with} clause; omitted = reference-only.
+     *
+     * <p>Example:
+     * <pre>{@code USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS with FROM_DAT, TO_DAT, AGR_TEXT, ORG_FLAG}</pre>
+     */
+    private String[] associations = {};
+
+    /** Parsed entries from {@link #associations}, keyed by the forward {@code <NAME>}. */
+    private Map<String, AssociationSpec> associationSpecs = new LinkedHashMap<>();
+
+    /**
      * which SAP error codes are considered as non-fatal, for example 025 (Company address cannot be selected), 410 (Maintenance of user user1 locked by user midpoint)
      */
     private String[] nonFatalErrorCodes = {};
@@ -396,6 +427,7 @@ public class SapConfiguration extends AbstractConfiguration {
         }
         parseSubTableDefinitions();
         parseFunctionModuleDefinitions();
+        parseAssociationDefinitions();
 
         checkParameterNames();
         
@@ -773,6 +805,185 @@ public class SapConfiguration extends AbstractConfiguration {
         }
     }
 
+    /**
+     * Parses {@link #associations}. Each entry has the form
+     * <pre>{@code <sourceClass>.<sourceField> -> <targetClass>.<targetField> as <NAME>
+     *                                 [reverse <REVNAME>] [with <field1>, <field2>, ...]}</pre>
+     * Source and target classes are not resolved against the configured {@code tables} /
+     * {@code functionModules} aliases here - that needs the full schema, so it happens at
+     * schema-build time. The parser checks only syntactic well-formedness and uniqueness of every
+     * forward {@code <NAME>} and every reverse {@code <REVNAME>} across all association lines.
+     *
+     * <p>Clause order when both optional clauses are present is strict: {@code reverse} must come
+     * before {@code with}.
+     */
+    void parseAssociationDefinitions() {
+        // Idempotent: a standalone re-call must rebuild without flagging the existing entries as duplicates.
+        associationSpecs.clear();
+        if (associations != null && associations.length == 1 && "".equals(associations[0])) {
+            associations = new String[0];
+        }
+        if (associations == null || associations.length == 0) {
+            return;
+        }
+
+        Set<String> usedNames = new LinkedHashSet<>();
+
+        for (String raw : associations) {
+            String def = raw == null ? "" : raw.trim();
+            if (def.isEmpty()) {
+                continue;
+            }
+
+            // 1) Locate the mandatory '->' separator.
+            int arrowIdx = def.indexOf("->");
+            if (arrowIdx < 0) {
+                throw new ConfigurationException("missing '->' in association entry '" + raw
+                        + "'; expected '<sourceClass>.<sourceField> -> <targetClass>.<targetField> as <NAME>"
+                        + " [reverse <REVNAME>] [with <field>[,<field>...]]'");
+            }
+            String sourceSpec = def.substring(0, arrowIdx).trim();
+            String tail = def.substring(arrowIdx + 2).trim();
+            if (sourceSpec.isEmpty()) {
+                throw new ConfigurationException("empty source spec in '" + raw + "'");
+            }
+            if (tail.isEmpty()) {
+                throw new ConfigurationException("empty target spec after '->' in '" + raw + "'");
+            }
+
+            // 2) Locate the mandatory ' as ' clause head on the right of '->'.
+            Matcher asMatcher = ASSOC_AS_PATTERN.matcher(tail);
+            if (!asMatcher.find()) {
+                throw new ConfigurationException("missing 'as <NAME>' in association entry '" + raw + "'");
+            }
+            String targetSpec = tail.substring(0, asMatcher.start()).trim();
+            String afterAs = tail.substring(asMatcher.end()).trim();
+            if (targetSpec.isEmpty()) {
+                throw new ConfigurationException("empty target spec before 'as' in '" + raw + "'");
+            }
+            if (afterAs.isEmpty()) {
+                throw new ConfigurationException("missing <NAME> after 'as' in '" + raw + "'");
+            }
+
+            // 3) Within 'after as': <NAME> [reverse <REVNAME>] [with <fields>]
+            //    Strict order: 'reverse' must precede 'with' if both are present.
+            Matcher revMatcher = ASSOC_REVERSE_PATTERN.matcher(afterAs);
+            Matcher withMatcher = ASSOC_WITH_PATTERN.matcher(afterAs);
+            int revStart = revMatcher.find() ? revMatcher.start() : -1;
+            int revEnd = revStart >= 0 ? revMatcher.end() : -1;
+            int withStart = withMatcher.find() ? withMatcher.start() : -1;
+            int withEnd = withStart >= 0 ? withMatcher.end() : -1;
+            if (revStart >= 0 && withStart >= 0 && withStart < revStart) {
+                throw new ConfigurationException("invalid clause order in '" + raw
+                        + "': 'reverse' must precede 'with' when both are present");
+            }
+
+            String namePart;
+            String reversePart = null;
+            String withPart = null;
+            if (revStart >= 0 && withStart >= 0) {
+                namePart = afterAs.substring(0, revStart).trim();
+                reversePart = afterAs.substring(revEnd, withStart).trim();
+                withPart = afterAs.substring(withEnd).trim();
+            } else if (revStart >= 0) {
+                namePart = afterAs.substring(0, revStart).trim();
+                reversePart = afterAs.substring(revEnd).trim();
+            } else if (withStart >= 0) {
+                namePart = afterAs.substring(0, withStart).trim();
+                withPart = afterAs.substring(withEnd).trim();
+            } else {
+                namePart = afterAs;
+            }
+
+            // 4) Validate the <NAME>.
+            if (namePart.isEmpty()) {
+                throw new ConfigurationException("missing <NAME> after 'as' in '" + raw + "'");
+            }
+            if (namePart.contains(" ")) {
+                throw new ConfigurationException("whitespace in <NAME> '" + namePart + "' in '" + raw
+                        + "'; expected a single identifier");
+            }
+
+            // 5) Parse the source spec: first '.' splits class from the dotted field path.
+            int sourceDot = sourceSpec.indexOf('.');
+            if (sourceDot < 0) {
+                throw new ConfigurationException("missing '.' between source class and source field in '"
+                        + sourceSpec + "' (entry '" + raw + "')");
+            }
+            String sourceClass = sourceSpec.substring(0, sourceDot).trim();
+            String sourceField = sourceSpec.substring(sourceDot + 1).trim();
+            if (sourceClass.isEmpty() || sourceField.isEmpty()) {
+                throw new ConfigurationException("empty source class or field in '" + sourceSpec
+                        + "' (entry '" + raw + "')");
+            }
+            if (sourceClass.contains(" ") || sourceField.contains(" ")) {
+                throw new ConfigurationException("whitespace in source class or field in '" + sourceSpec
+                        + "' (entry '" + raw + "')");
+            }
+
+            // 6) Parse the target spec: same rule (first '.').
+            int targetDot = targetSpec.indexOf('.');
+            if (targetDot < 0) {
+                throw new ConfigurationException("missing '.' between target class and target field in '"
+                        + targetSpec + "' (entry '" + raw + "')");
+            }
+            String targetClass = targetSpec.substring(0, targetDot).trim();
+            String targetField = targetSpec.substring(targetDot + 1).trim();
+            if (targetClass.isEmpty() || targetField.isEmpty()) {
+                throw new ConfigurationException("empty target class or field in '" + targetSpec
+                        + "' (entry '" + raw + "')");
+            }
+            if (targetClass.contains(" ") || targetField.contains(" ")) {
+                throw new ConfigurationException("whitespace in target class or field in '" + targetSpec
+                        + "' (entry '" + raw + "')");
+            }
+
+            // 7) Validate the reverse name.
+            if (reversePart != null) {
+                if (reversePart.isEmpty()) {
+                    throw new ConfigurationException("missing <REVNAME> after 'reverse' in '" + raw + "'");
+                }
+                if (reversePart.contains(" ")) {
+                    throw new ConfigurationException("whitespace in <REVNAME> '" + reversePart
+                            + "' in '" + raw + "'");
+                }
+            }
+
+            // 8) Validate and split the with-fields list.
+            List<String> withFields = new ArrayList<>();
+            if (withPart != null) {
+                if (withPart.isEmpty()) {
+                    throw new ConfigurationException("empty 'with' clause in '" + raw
+                            + "'; expected at least one field name");
+                }
+                for (String f : withPart.split(",")) {
+                    String fieldName = f.trim();
+                    if (fieldName.isEmpty()) {
+                        throw new ConfigurationException("empty 'with' field in '" + raw + "'");
+                    }
+                    if (fieldName.contains(" ")) {
+                        throw new ConfigurationException("whitespace in 'with' field '" + fieldName
+                                + "' in '" + raw + "'");
+                    }
+                    withFields.add(fieldName);
+                }
+            }
+
+            // 9) Uniqueness check across all forward + reverse names in this configuration.
+            if (!usedNames.add(namePart)) {
+                throw new ConfigurationException("duplicate association name '" + namePart + "' in '"
+                        + raw + "'");
+            }
+            if (reversePart != null && !usedNames.add(reversePart)) {
+                throw new ConfigurationException("reverse name '" + reversePart + "' in '" + raw
+                        + "' collides with another association name (forward or reverse)");
+            }
+
+            associationSpecs.put(namePart, new AssociationSpec(namePart, sourceClass, sourceField,
+                    targetClass, targetField, reversePart, withFields));
+        }
+    }
+
     @Override
     public String toString() {
         return "SapConfiguration{" +
@@ -818,6 +1029,8 @@ public class SapConfiguration extends AbstractConfiguration {
                 ", functionModuleTriggerNames=" + functionModuleTriggerNames +
                 ", functionModuleStrictKeys=" + functionModuleStrictKeys +
                 ", functionModuleKeyCandidates=" + functionModuleKeyCandidates +
+                ", associations=" + Arrays.toString(associations) +
+                ", associationSpecs=" + associationSpecs +
                 ", hideIndirectActivitygroups=" + hideIndirectActivitygroups +
                 ", nonFatalErrorCodes='" + Arrays.toString(nonFatalErrorCodes) +
                 ", pwdChangeErrorIsFatal=" + pwdChangeErrorIsFatal +
@@ -1288,6 +1501,21 @@ public class SapConfiguration extends AbstractConfiguration {
      */
     public Map<String, List<String>> getFunctionModuleKeyCandidates() {
         return functionModuleKeyCandidates;
+    }
+
+    @ConfigurationProperty(order = 43, displayMessageKey = "sap.config.associations",
+                           helpMessageKey = "sap.config.associations.help")
+    public String[] getAssociations() {
+        return associations;
+    }
+
+    public void setAssociations(String[] associations) {
+        this.associations = associations;
+    }
+
+    /** Parsed: forward {@code <NAME>} -&gt; {@link AssociationSpec}. Populated by validate(). */
+    public Map<String, AssociationSpec> getAssociationSpecs() {
+        return associationSpecs;
     }
 
     @ConfigurationProperty(order = 40, displayMessageKey = "sap.config.tableReadFunction",
