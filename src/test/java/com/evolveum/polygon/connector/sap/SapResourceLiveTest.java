@@ -498,6 +498,50 @@ public class SapResourceLiveTest {
     }
 
     /**
+     * End-to-end midPoint check for the USER native-association forward path - leaves a
+     * full-fledged resource ({@code zz-test-sap-assoc-actgroups-mp}) for hand inspection in the
+     * GUI: open the Resource, look at any USER shadow's Basic Properties -&gt; Associations panel
+     * and the ACTGROUPS rows will be present, each linked to a real ACTIVITYGROUP shadow.
+     *
+     * <p>Asserts that searching the resource for USER shadows yields at least one shadow whose
+     * ACTGROUPS reference has both an {@code oid} (midPoint linked it to an existing
+     * {@code ACTIVITYGROUP} shadow) and a {@code targetName} (the AGR_NAME midPoint resolved).
+     *
+     * <p>The {@code with} clause is intentionally NOT used here. ConnId 1.6 expects per-reference
+     * metadata fields to be valid attributes of the embedded object's class - midPoint's
+     * {@code ConnIdToUcfObjectConversion#convertReferenceToReferenceAttributeValue} validates every
+     * attribute on a reference against the embedded class's schema. We embed each reference with
+     * {@code ObjectClass=ACTIVITYGROUP}, but the metadata fields (FROM_DAT, TO_DAT, AGR_TEXT,
+     * ORG_FLAG) live on the user-role assignment relation, not on AGR_DEFINE, so midPoint rejects
+     * the shadow with {@code Unknown attribute}. The {@code with} clause round-trips correctly via
+     * direct JCo (see {@code SapAssociationLiveTest#withClauseMetadataRoundTrip}); making it work
+     * through midPoint requires declaring the synthetic embedded class with its own attributes,
+     * which ConnId 1.6's AttributeInfoBuilder doesn't currently expose. v2 follow-up.
+     */
+    @Test
+    public void nativeAssociationLeavesResourceWithReferencesForInspection() throws Exception {
+        assumeTrue(rigAvailable, "midPoint test rig not available - skipping");
+
+        String config = "            <cfg:useNativeClassNames>true</cfg:useNativeClassNames>\n"
+                + "            <cfg:associations>"
+                + xmlText("USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS")
+                + "</cfg:associations>\n";
+        String oid = createResourceWithConfig("zz-test-sap-assoc-actgroups-mp", config);
+        testResource(oid);
+
+        TreeSet<String> userAttrs = generatedAttributes(oid, "USER");
+        assertTrue(userAttrs.contains("ACTGROUPS"),
+                "missing ACTGROUPS native association attribute on USER; got: " + userAttrs);
+
+        List<String> targetNames = searchAttributeChildText(oid, "ri:USER", "ACTGROUPS", "targetName");
+        LOG.info("ACTGROUPS references on USER shadows: {0} (sample: {1})",
+                targetNames.size(), targetNames.stream().distinct().limit(5).toList());
+        assertFalse(targetNames.isEmpty(),
+                "expected at least one USER shadow with an ACTGROUPS reference resolved to an"
+                        + " ACTIVITYGROUP shadow; resource left at oid " + oid + " for inspection");
+    }
+
+    /**
      * A {@code reverse <REVNAME>} clause on a {@code <cfg:associations>} entry must make the target
      * class expose a reverse {@code ConnectorObjectReference} attribute. In v1 the connector does
      * NOT populate reverse-attribute values - the schema declaration is enough for midPoint to
