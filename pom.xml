@@ -35,6 +35,13 @@
     <properties>
         <connectorPackage>com.evolveum.polygon</connectorPackage>
         <connectorClass>SapConnector</connectorClass>
+        <!--
+            Override the ConnId framework version inherited from connector-parent (1.5.x by
+            default). We need 1.6.0.0+ for ConnectorObjectReference (the native-association API),
+            introduced in connid-1.6.0.0-RC1 and finalised in 1.6.0.0. midPoint 4.10.x runs on
+            ConnId 1.6.0.0; we don't target older midPoint versions, so the bump is safe.
+        -->
+        <connId.version>1.6.0.0</connId.version>
     </properties>
 
     <repositories>
