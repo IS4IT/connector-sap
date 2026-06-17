@@ -372,6 +372,46 @@ public class SapResourceLiveTest {
                 "expected at least one PERNR on the returned PERSON shadows - row grouping or value extraction broke");
     }
 
+    /**
+     * A {@code <cfg:associations>} entry must add a typed {@code ConnectorObjectReference} attribute to the
+     * source class (USER here), pointing at the target class (ACTIVITYGROUP) whose alias is configured via
+     * {@code <cfg:tables>}. The legacy {@code ACTIVITYGROUPS} / {@code ACTIVITYGROUPS.AGR_NAME} attributes must
+     * still be present (non-colliding association name = additive, not replacing). Search/sync on the new
+     * attribute are not exercised here - schema build is the only step wired up at this point in the branch.
+     */
+    @Test
+    public void nativeAssociationAppearsInUserSchema() throws Exception {
+        assumeTrue(rigAvailable, "midPoint test rig not available - skipping");
+
+        // The template already declares 'AGR_DEFINE as ACTIVITYGROUP' (see test.properties) - the
+        // association just references it by alias, no extra <cfg:tables> needed here.
+        String config = "            <cfg:useNativeClassNames>true</cfg:useNativeClassNames>\n"
+                + "            <cfg:associations>"
+                + xmlText("USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS")
+                + "</cfg:associations>\n";
+        String oid = createResourceWithConfig("zz-test-sap-assoc-actgroups", config);
+        testResource(oid);
+
+        Set<String> classes = generatedObjectClasses(oid);
+        LOG.info("associations -> object classes: {0}", classes);
+        assertTrue(classes.contains("USER"), "USER class missing: " + classes);
+        assertTrue(classes.contains("ACTIVITYGROUP"), "ACTIVITYGROUP class missing: " + classes);
+
+        TreeSet<String> userAttrs = generatedAttributes(oid, "USER");
+        LOG.info("USER class has {0} attributes; ACTGROUPS-related: {1}", userAttrs.size(),
+                userAttrs.stream().filter(a -> a.contains("ACTGROUPS") || a.startsWith("ACTIVITYGROUPS")).toList());
+
+        // The new native association attribute is added.
+        assertTrue(userAttrs.contains("ACTGROUPS"),
+                "missing ACTGROUPS native association attribute on USER; got: " + userAttrs);
+
+        // Legacy attributes still present (non-colliding name => additive).
+        assertTrue(userAttrs.contains("ACTIVITYGROUPS"),
+                "legacy ACTIVITYGROUPS attribute removed unexpectedly; got: " + userAttrs);
+        assertTrue(userAttrs.contains("ACTIVITYGROUPS.AGR_NAME"),
+                "legacy ACTIVITYGROUPS.AGR_NAME shortcut removed unexpectedly; got: " + userAttrs);
+    }
+
     // --- resource lifecycle helpers --------------------------------------------------------------
 
     /**

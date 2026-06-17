@@ -490,6 +490,11 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
     public Schema schema() {
         SchemaBuilder builder = new SchemaBuilder(SapConnector.class);
 
+        // Reject any <cfg:associations> entry whose source/target class doesn't resolve to a
+        // class the connector will actually build (USER, PROFILE, any <cfg:tables> alias, or any
+        // <cfg:functionModules> alias). Cheaper to fail here than after a partial schema build.
+        validateAssociationClassReferences();
+
         buildAccountObjectClass(builder);
 
         if (configuration.isReadTableMode()) {
@@ -503,6 +508,113 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
         buildProfileObjectClass(builder);
 
         return builder.build();
+    }
+
+    /** Canonical name used in {@code <cfg:associations>} for the account class, regardless of
+     *  {@code useNativeClassNames} (which decides between {@code __ACCOUNT__} and {@code USER}). */
+    private static final String USER_CANONICAL = "USER";
+
+    /**
+     * Verifies every {@link AssociationSpec}'s {@code sourceClass} and {@code targetClass} resolve to
+     * a class the connector will actually build. {@code USER} (case-insensitive) is canonical and
+     * always resolves to the account class; everything else must exactly match a defined
+     * {@code <cfg:tables>} alias, a {@code <cfg:functionModules>} alias, or {@code PROFILE}.
+     */
+    private void validateAssociationClassReferences() {
+        Map<String, AssociationSpec> specs = configuration.getAssociationSpecs();
+        if (specs.isEmpty()) {
+            return;
+        }
+        Set<String> knownClasses = new LinkedHashSet<>();
+        knownClasses.add(USER_CANONICAL);
+        knownClasses.add(PROFILE_NAME);
+        knownClasses.addAll(configuration.getTableNames().keySet());
+        knownClasses.addAll(configuration.getFunctionModuleReadNames().keySet());
+        for (AssociationSpec spec : specs.values()) {
+            checkAssociationClassRef(spec, spec.getSourceClass(), "source", knownClasses);
+            checkAssociationClassRef(spec, spec.getTargetClass(), "target", knownClasses);
+        }
+    }
+
+    private static void checkAssociationClassRef(AssociationSpec spec, String configuredClass,
+            String role, Set<String> knownClasses) {
+        if (USER_CANONICAL.equalsIgnoreCase(configuredClass)) {
+            return;
+        }
+        if (!knownClasses.contains(configuredClass)) {
+            throw new ConfigurationException("association '" + spec.getName() + "' " + role
+                    + " class '" + configuredClass + "' is not a defined object class."
+                    + " Known classes: " + knownClasses);
+        }
+    }
+
+    /**
+     * Returns {@code true} when the user-facing {@code configuredName} in {@code <cfg:associations>}
+     * refers to the same object class as the connector's actual {@code actualClassName}. {@code USER}
+     * (case-insensitive) is canonical for the account class, which may surface as
+     * {@code __ACCOUNT__} or {@code USER} depending on {@code useNativeClassNames}.
+     */
+    private boolean isAliasEqual(String configuredName, String actualClassName) {
+        if (USER_CANONICAL.equalsIgnoreCase(configuredName)) {
+            return actualClassName.equals(configuration.getAccountClassName());
+        }
+        return configuredName.equals(actualClassName);
+    }
+
+    /**
+     * For each {@link AssociationSpec} whose source class is {@code classAlias}, adds a
+     * SUBJECT-role {@code ConnectorObjectReference} attribute (writable or read-only per
+     * {@code writeable}). For each spec whose <em>target</em> class is {@code classAlias} and
+     * which declared a reverse name, adds a read-only OBJECT-role reference attribute. Collisions
+     * with attributes the build method has already emitted bubble up from ConnId as
+     * {@code IllegalArgumentException}; we rewrap them as {@link ConfigurationException} with the
+     * association name so the diagnostics are clear at validate / init time.
+     */
+    private void addAssociationAttributes(String classAlias, ObjectClassInfoBuilder objClassBuilder,
+            boolean writeable) {
+        Map<String, AssociationSpec> specs = configuration.getAssociationSpecs();
+        if (specs.isEmpty()) {
+            return;
+        }
+        for (AssociationSpec spec : specs.values()) {
+            if (isAliasEqual(spec.getSourceClass(), classAlias)) {
+                AttributeInfo forward = buildReferenceAttributeInfo(spec.getName(),
+                        spec.getTargetClass(), AttributeInfo.RoleInReference.SUBJECT, writeable);
+                try {
+                    objClassBuilder.addAttributeInfo(forward);
+                } catch (IllegalArgumentException e) {
+                    throw new ConfigurationException("association '" + spec.getName()
+                            + "' name collides with an existing attribute on source class '"
+                            + spec.getSourceClass() + "'; pick a non-colliding 'as <NAME>'."
+                            + " Underlying: " + e.getMessage(), e);
+                }
+            }
+            if (spec.getReverseName() != null && isAliasEqual(spec.getTargetClass(), classAlias)) {
+                AttributeInfo reverse = buildReferenceAttributeInfo(spec.getReverseName(),
+                        spec.getSourceClass(), AttributeInfo.RoleInReference.OBJECT, false);
+                try {
+                    objClassBuilder.addAttributeInfo(reverse);
+                } catch (IllegalArgumentException e) {
+                    throw new ConfigurationException("reverse name '" + spec.getReverseName()
+                            + "' (association '" + spec.getName() + "') collides with an existing"
+                            + " attribute on target class '" + spec.getTargetClass()
+                            + "'; pick a non-colliding 'reverse <REVNAME>'."
+                            + " Underlying: " + e.getMessage(), e);
+                }
+            }
+        }
+    }
+
+    private static AttributeInfo buildReferenceAttributeInfo(String attrName,
+            String referencedObjectClass, AttributeInfo.RoleInReference role, boolean writeable) {
+        AttributeInfoBuilder b = new AttributeInfoBuilder(attrName, ConnectorObjectReference.class);
+        b.setMultiValued(true);
+        b.setRoleInReference(role.toString());
+        b.setReferencedObjectClassName(referencedObjectClass);
+        b.setReadable(true);
+        b.setCreateable(writeable);
+        b.setUpdateable(writeable);
+        return b.build();
     }
 
     /**
@@ -592,6 +704,9 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
             AttributeInfoBuilder nameAib = new AttributeInfoBuilder(Name.NAME);
             nameAib.setRequired(true);
             objClassBuilder.addAttributeInfo(nameAib.build());
+
+            // FM-backed classes are read-only in v1; native associations on them too.
+            addAssociationAttributes(alias, objClassBuilder, false);
 
             builder.defineObjectClass(objClassBuilder.build());
             functionModuleMetadata.put(alias, meta);
@@ -1055,6 +1170,10 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
             objClassBuilder.addAttributeInfo(createAttributeInfo(null, USER_LOGIN_INFO + SEPARATOR + "PASSWORD_STATUS", String.class, readOnly));
         }
 
+        // Native associations whose source is USER are writable (the existing assignActivityGroups
+        // / assignProfiles / generic table-update channels carry them; see executeQuery write path).
+        addAssociationAttributes(configuration.getAccountClassName(), objClassBuilder, true);
+
         builder.defineObjectClass(objClassBuilder.build());
     }
 
@@ -1085,6 +1204,9 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                     objClassBuilder.addAttributeInfo(attributeInfoBuilder.build());
                 }
             }
+
+            // Table-backed classes are read-only in v1.
+            addAssociationAttributes(alias, objClassBuilder, false);
 
             builder.defineObjectClass(objClassBuilder.build());
         }
@@ -1124,6 +1246,9 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                 }
             }
 
+            // Table-backed classes are read-only in v1.
+            addAssociationAttributes(alias, objClassBuilder, false);
+
             builder.defineObjectClass(objClassBuilder.build());
         }
     }
@@ -1148,6 +1273,9 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
             nameAib.setNativeName(PROFILE_NAME);
         }
         objClassBuilder.addAttributeInfo(nameAib.build());
+
+        // PROFILE is read-only (the hardcoded BAPI_HELPVALUES_GET source).
+        addAssociationAttributes(PROFILE_NAME, objClassBuilder, false);
 
         builder.defineObjectClass(objClassBuilder.build());
     }
