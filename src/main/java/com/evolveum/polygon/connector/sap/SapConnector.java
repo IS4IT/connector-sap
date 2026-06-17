@@ -2477,6 +2477,148 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
      * <p>Honours {@code hideIndirectActivitygroups} when the source field references
      * {@code ACTIVITYGROUPS}, mirroring the legacy attribute's filtering.
      */
+    /**
+     * Pre-processes an inbound USER attribute set on {@code create}/{@code update} so any native
+     * {@code <cfg:associations>} attributes (whose values are ConnId 1.6 {@code ConnectorObjectReference}s)
+     * are translated into the legacy multi-valued string attributes the existing
+     * {@code assignActivityGroups} / {@code assignProfiles} / generic table-update channels consume.
+     *
+     * <p>For each {@link AssociationSpec} whose source is USER and whose forward {@code <NAME>}
+     * appears in {@code attributes}, each {@code ConnectorObjectReference} value is unwrapped:
+     * the target identifier ({@link Name}) becomes the legacy key column value, and any
+     * {@code with}-clause fields present on the embedded {@link ConnectorObjectIdentification}
+     * are emitted alongside the key in an XML envelope the legacy {@link Item} parser understands.
+     * The translated values are merged into the corresponding legacy attribute (e.g. ACTIVITYGROUPS)
+     * - existing legacy values are preserved and the merged list is fed to the BAPI.
+     *
+     * <p>The original native attribute is removed from the returned set so the legacy
+     * {@code Table(attributes, "ACTIVITYGROUPS")} constructor only sees the synthesised values.
+     * Re-emits an empty legacy attribute when the inbound native attribute is empty, so the
+     * legacy code path's "update flag" trips and the BAPI clears the assignment.
+     */
+    static Set<Attribute> translateAssociationAttributesToLegacy(Set<Attribute> attributes,
+            Map<String, AssociationSpec> specs) {
+        if (specs == null || specs.isEmpty() || attributes == null || attributes.isEmpty()) {
+            return attributes;
+        }
+        // legacy table name -> list of String values (bare key or <?xml?><item>...) to merge
+        Map<String, List<String>> synthesised = new LinkedHashMap<>();
+        Set<String> consumedNativeNames = new LinkedHashSet<>();
+
+        for (AssociationSpec spec : specs.values()) {
+            if (!"USER".equalsIgnoreCase(spec.getSourceClass())) {
+                continue;
+            }
+            int dot = spec.getSourceField().indexOf('.');
+            if (dot < 0) {
+                continue;
+            }
+            String legacyTable = spec.getSourceField().substring(0, dot);
+            String keyField = spec.getSourceField().substring(dot + 1);
+            Attribute nativeAttr = AttributeUtil.find(spec.getName(), attributes);
+            if (nativeAttr == null) {
+                continue;
+            }
+            consumedNativeNames.add(spec.getName());
+            List<String> translated = synthesised.computeIfAbsent(legacyTable, k -> new ArrayList<>());
+            List<Object> values = nativeAttr.getValue();
+            if (values == null) {
+                continue; // empty list creates empty legacy attr -> clears assignment
+            }
+            for (Object val : values) {
+                String legacyItem = translateReferenceToLegacyItem(val, spec, keyField);
+                if (legacyItem != null) {
+                    translated.add(legacyItem);
+                }
+            }
+        }
+
+        if (consumedNativeNames.isEmpty()) {
+            return attributes;
+        }
+
+        // Rebuild the attribute set: drop the native attrs, merge synthesised values into the
+        // matching legacy attrs (or add a new one if the legacy attr wasn't present).
+        Set<Attribute> result = new LinkedHashSet<>();
+        Set<String> mergedLegacy = new LinkedHashSet<>();
+        for (Attribute a : attributes) {
+            if (consumedNativeNames.contains(a.getName())) {
+                continue;
+            }
+            if (synthesised.containsKey(a.getName())) {
+                List<Object> merged = new ArrayList<>();
+                if (a.getValue() != null) {
+                    merged.addAll(a.getValue());
+                }
+                merged.addAll(synthesised.get(a.getName()));
+                result.add(AttributeBuilder.build(a.getName(), merged));
+                mergedLegacy.add(a.getName());
+            } else {
+                result.add(a);
+            }
+        }
+        for (Map.Entry<String, List<String>> entry : synthesised.entrySet()) {
+            if (!mergedLegacy.contains(entry.getKey())) {
+                result.add(AttributeBuilder.build(entry.getKey(),
+                        new ArrayList<Object>(entry.getValue())));
+            }
+        }
+        LOG.ok("translated association attrs ({0}) into legacy ones ({1}); rewrote attribute set",
+                consumedNativeNames, synthesised.keySet());
+        return result;
+    }
+
+    /**
+     * Translates one inbound {@link ConnectorObjectReference} value into the String representation
+     * the legacy {@link Item} parser consumes: either a bare key (when no {@code with} clause was
+     * declared) or an {@code <?xml?><item>...</item>} envelope listing the key + each {@code with}
+     * field. Returns {@code null} for non-reference values or when the target identifier is missing.
+     */
+    private static String translateReferenceToLegacyItem(Object val, AssociationSpec spec, String keyField) {
+        if (!(val instanceof ConnectorObjectReference)) {
+            return null;
+        }
+        ConnectorObjectReference ref = (ConnectorObjectReference) val;
+        BaseConnectorObject embedded = ref.getValue();
+        if (embedded == null) {
+            return null;
+        }
+        Attribute nameAttr = AttributeUtil.find(Name.NAME, embedded.getAttributes());
+        String keyValue = nameAttr == null ? null : AttributeUtil.getStringValue(nameAttr);
+        if (keyValue == null || keyValue.isEmpty()) {
+            return null;
+        }
+        if (spec.getWithFields().isEmpty()) {
+            // The legacy Item parser treats a bare string as the canonical key of the table (e.g.
+            // AGR_NAME for ACTIVITYGROUPS). The user's spec key field is expected to match.
+            return keyValue;
+        }
+        StringBuilder xml = new StringBuilder(128);
+        xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?><item>");
+        appendXmlElement(xml, keyField, keyValue);
+        for (String fld : spec.getWithFields()) {
+            Attribute fldAttr = AttributeUtil.find(fld, embedded.getAttributes());
+            if (fldAttr == null || fldAttr.getValue() == null || fldAttr.getValue().isEmpty()) {
+                continue;
+            }
+            String fldValue = AttributeUtil.getStringValue(fldAttr);
+            if (fldValue != null && !fldValue.isEmpty()) {
+                appendXmlElement(xml, fld, fldValue);
+            }
+        }
+        xml.append("</item>");
+        return xml.toString();
+    }
+
+    private static void appendXmlElement(StringBuilder sb, String tag, String text) {
+        sb.append('<').append(tag).append('>').append(escapeXml(text)).append("</").append(tag).append('>');
+    }
+
+    private static String escapeXml(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&apos;");
+    }
+
     private void addUserAssociationReferences(JCoFunction function, ConnectorObjectBuilder builder) {
         Map<String, AssociationSpec> specs = configuration.getAssociationSpecs();
         if (specs.isEmpty()) {
@@ -2732,6 +2874,11 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
     private Uid createUser(Set<Attribute> attributes) throws JCoException, ClassNotFoundException,
             TransformerException {
         LOG.info("createUser attributes: {0}", attributes);
+
+        // Native <cfg:associations> attrs land here as ConnectorObjectReference values; translate
+        // them into the legacy multi-valued string shape the assignActivityGroups / assignProfiles /
+        // generic table-update channels already know how to consume.
+        attributes = translateAssociationAttributesToLegacy(attributes, configuration.getAssociationSpecs());
 
         JCoFunction function = destination.getRepository().getFunction("BAPI_USER_CREATE1");
         if (function == null)
@@ -3182,6 +3329,10 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
     private Uid updateUser(Uid uid, Set<Attribute> attributes)
             throws JCoException, ClassNotFoundException, TransformerException {
         LOG.info("updateUser {0} attributes: {1}", uid, attributes);
+
+        // Same translation as createUser - inbound native references become legacy multi-valued
+        // strings before any downstream code runs.
+        attributes = translateAssociationAttributesToLegacy(attributes, configuration.getAssociationSpecs());
 
         JCoFunction function = destination.getRepository().getFunction("BAPI_USER_CHANGE");
         if (function == null)
