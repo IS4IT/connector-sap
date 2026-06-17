@@ -2333,6 +2333,73 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
         }
     }
     
+    /**
+     * For every {@link AssociationSpec} whose source is the USER class, looks up the corresponding
+     * BAPI_USER_GET_DETAIL table parameter (from the spec's source field, parsed as
+     * {@code <tableName>.<keyField>}) and emits one {@code ConnectorObjectReference} per non-empty
+     * key row. Each reference identifies the target by {@code Name=<keyValue>}; any fields declared
+     * in the spec's {@code with} clause are pulled from the same row and added alongside the
+     * identifier on the {@link ConnectorObjectIdentification}, so midPoint receives the
+     * per-membership metadata (e.g. FROM_DAT/TO_DAT on ACTGROUPS) as ConnId 1.6
+     * attributes-on-association values.
+     *
+     * <p>Honours {@code hideIndirectActivitygroups} when the source field references
+     * {@code ACTIVITYGROUPS}, mirroring the legacy attribute's filtering.
+     */
+    private void addUserAssociationReferences(JCoFunction function, ConnectorObjectBuilder builder) {
+        Map<String, AssociationSpec> specs = configuration.getAssociationSpecs();
+        if (specs.isEmpty()) {
+            return;
+        }
+        for (AssociationSpec spec : specs.values()) {
+            if (!"USER".equalsIgnoreCase(spec.getSourceClass())) {
+                continue;
+            }
+            int dot = spec.getSourceField().indexOf('.');
+            if (dot < 0) {
+                LOG.warn("association ''{0}'': source field ''{1}'' on USER has no '.<keyField>' suffix; skipping",
+                        spec.getName(), spec.getSourceField());
+                continue;
+            }
+            String tableName = spec.getSourceField().substring(0, dot);
+            String keyField = spec.getSourceField().substring(dot + 1);
+            JCoTable jcoTable = function.getTableParameterList().getTable(tableName);
+            if (jcoTable == null || jcoTable.getNumRows() == 0) {
+                continue;
+            }
+            boolean hideIndirect = ACTIVITYGROUPS.equals(tableName)
+                    && configuration.getHideIndirectActivitygroups();
+            List<ConnectorObjectReference> refs = new ArrayList<>();
+            jcoTable.firstRow();
+            do {
+                if (hideIndirect) {
+                    String orgFlag = jcoTable.getString("ORG_FLAG");
+                    if (StringUtil.isNotBlank(orgFlag)) {
+                        continue;
+                    }
+                }
+                String keyValue = jcoTable.getString(keyField);
+                if (keyValue == null || keyValue.isEmpty()) {
+                    continue;
+                }
+                Set<Attribute> attrs = new LinkedHashSet<>();
+                attrs.add(new Name(keyValue));
+                for (String fld : spec.getWithFields()) {
+                    String fldValue = jcoTable.getString(fld);
+                    if (fldValue != null && !fldValue.isEmpty()) {
+                        attrs.add(AttributeBuilder.build(fld, fldValue));
+                    }
+                }
+                ConnectorObjectIdentification id = new ConnectorObjectIdentification(
+                        new ObjectClass(spec.getTargetClass()), attrs);
+                refs.add(new ConnectorObjectReference(id));
+            } while (jcoTable.nextRow());
+            if (!refs.isEmpty()) {
+                builder.addAttribute(AttributeBuilder.build(spec.getName(), refs));
+            }
+        }
+    }
+
     private ConnectorObject convertUserToConnectorObject(JCoFunction function, JCoFunction userLoginInfoFunc) throws JCoException, TransformerException, ParserConfigurationException {
         String userName = function.getImportParameterList().getString(USERNAME);
 
@@ -2371,6 +2438,11 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                 builder.addAttribute(AttributeBuilder.build(tableName + SEPARATOR + TABLETYPE_PARAMETER_KEYS.get(tableName), table.getIds(attribute)));
             }
         }
+
+        // Native associations: walk every <cfg:associations> entry whose source is USER and emit
+        // one ConnectorObjectReference per row of the matching BAPI_USER_GET_DETAIL table parameter.
+        // Coexists with the legacy XML/key attributes above when the association name doesn't collide.
+        addUserAssociationReferences(function, builder);
 
         if (userLoginInfoFunc != null) {
             JCoParameterList epl = userLoginInfoFunc.getExportParameterList();

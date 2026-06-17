@@ -410,6 +410,14 @@ public class SapResourceLiveTest {
                 "legacy ACTIVITYGROUPS attribute removed unexpectedly; got: " + userAttrs);
         assertTrue(userAttrs.contains("ACTIVITYGROUPS.AGR_NAME"),
                 "legacy ACTIVITYGROUPS.AGR_NAME shortcut removed unexpectedly; got: " + userAttrs);
+
+        // At least one USER shadow must carry an ACTGROUPS reference value. midPoint resolves the
+        // ConnId 1.6 ConnectorObjectReference to an ACTIVITYGROUP shadow oid + targetName, which is
+        // what the GUI Associations panel displays per row.
+        List<String> actgroupsTargets = searchAttributeChildText(oid, "ri:USER", "ACTGROUPS", "targetName");
+        LOG.info("ACTGROUPS targetName values across USER shadows: {0}", actgroupsTargets);
+        assertFalse(actgroupsTargets.isEmpty(),
+                "expected at least one USER shadow to carry ACTGROUPS references resolved to an ACTIVITYGROUP shadow");
     }
 
     // --- resource lifecycle helpers --------------------------------------------------------------
@@ -507,6 +515,18 @@ public class SapResourceLiveTest {
     private List<String> searchAttributeValues(String resourceOid, String objectClassQName, String attribute) throws Exception {
         return textNodes(searchShadows(resourceOid, objectClassQName),
                 "//*[local-name()='attributes']/*[local-name()='" + attribute + "']/text()");
+    }
+
+    /**
+     * Text content of the named child element inside the given reference attribute, across all shadows.
+     * Useful for ConnId 1.6 ConnectorObjectReference attributes that midPoint serialises as
+     * {@code <ri:ATTR oid="..." type="c:ShadowType"><ri:targetName>...</ri:targetName></ri:ATTR>}.
+     */
+    private List<String> searchAttributeChildText(String resourceOid, String objectClassQName,
+            String attribute, String childLocalName) throws Exception {
+        return textNodes(searchShadows(resourceOid, objectClassQName),
+                "//*[local-name()='attributes']/*[local-name()='" + attribute + "']"
+                        + "/*[local-name()='" + childLocalName + "']/text()");
     }
 
     private static List<String> textNodes(Document doc, String expr) throws Exception {
