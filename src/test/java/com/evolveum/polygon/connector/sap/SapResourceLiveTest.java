@@ -541,39 +541,6 @@ public class SapResourceLiveTest {
                         + " ACTIVITYGROUP shadow; resource left at oid " + oid + " for inspection");
     }
 
-    /**
-     * A {@code reverse <REVNAME>} clause on a {@code <cfg:associations>} entry must make the target
-     * class expose a reverse {@code ConnectorObjectReference} attribute. In v1 the connector does
-     * NOT populate reverse-attribute values - the schema declaration is enough for midPoint to
-     * understand the relationship; value population (which USERs hold this role, etc.) is deferred
-     * to a future version, since cheap server-side reverse lookups only exist for table-backed
-     * sources and the USER/FM-backed cases would need substantial new BAPI plumbing.
-     */
-    @Test
-    public void reverseAssociationAppearsInTargetClassSchema() throws Exception {
-        assumeTrue(rigAvailable, "midPoint test rig not available - skipping");
-
-        String config = "            <cfg:useNativeClassNames>true</cfg:useNativeClassNames>\n"
-                + "            <cfg:associations>"
-                + xmlText("USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS_FWD reverse USERS_WITH_ROLE")
-                + "</cfg:associations>\n";
-        String oid = createResourceWithConfig("zz-test-sap-assoc-reverse", config);
-        testResource(oid);
-
-        TreeSet<String> actGroupAttrs = generatedAttributes(oid, "ACTIVITYGROUP");
-        LOG.info("ACTIVITYGROUP attrs with reverse declared: {0}",
-                actGroupAttrs.stream().filter(a -> a.equals("USERS_WITH_ROLE") || a.equals("AGR_NAME")).toList());
-        assertTrue(actGroupAttrs.contains("USERS_WITH_ROLE"),
-                "expected USERS_WITH_ROLE reverse attribute on ACTIVITYGROUP class schema; got: " + actGroupAttrs);
-
-        // v1 limitation: reverse-attribute values are not populated. If a future commit starts
-        // populating them, this assertion will fail and signal the live test needs to be tightened.
-        List<String> reverseTargets = searchAttributeChildText(oid, "ri:ACTIVITYGROUP", "USERS_WITH_ROLE", "targetName");
-        assertTrue(reverseTargets.isEmpty(),
-                "v1 leaves USERS_WITH_ROLE empty; got: " + reverseTargets
-                        + ". If you have added reverse-value population, update this assertion.");
-    }
-
     // --- resource lifecycle helpers --------------------------------------------------------------
 
     /**

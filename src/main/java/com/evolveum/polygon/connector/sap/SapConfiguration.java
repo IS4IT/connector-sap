@@ -198,8 +198,6 @@ public class SapConfiguration extends AbstractConfiguration {
 
     /** matches the mandatory " as <NAME>" clause head in an association definition */
     private static final Pattern ASSOC_AS_PATTERN = Pattern.compile("(?i)\\s+as\\s+");
-    /** matches the optional " reverse <REVNAME>" clause head in an association definition */
-    private static final Pattern ASSOC_REVERSE_PATTERN = Pattern.compile("(?i)\\s+reverse\\s+");
     /** matches the optional " with <field>[,<field>...]" clause head in an association definition */
     private static final Pattern ASSOC_WITH_PATTERN = Pattern.compile("(?i)\\s+with\\s+");
 
@@ -361,7 +359,7 @@ public class SapConfiguration extends AbstractConfiguration {
      * Declares native ConnId 1.6 {@code ConnectorObjectReference}-based associations between object
      * classes managed by this connector. Each value:
      * <pre>{@code <sourceClass>.<sourceField> -> <targetClass>.<targetField> as <NAME>
-     *                                 [reverse <REVNAME>] [with <field1>, <field2>, ...]}</pre>
+     *                                 [with <field1>, <field2>, ...]}</pre>
      * Source and target classes can be {@code USER}, any {@code <cfg:tables>} alias, or any
      * {@code <cfg:functionModules>} alias. {@code <sourceField>} is the dot-separated path within
      * the source row to the identifier field (e.g. {@code ACTIVITYGROUPS.AGR_NAME} on USER,
@@ -369,9 +367,9 @@ public class SapConfiguration extends AbstractConfiguration {
      *
      * <p>An empty list (the default) preserves today's behaviour: roles/profiles/groups are exposed
      * only as the legacy multi-valued XML/key string attributes. Every line in {@code associations}
-     * adds one native reference attribute (and optionally a reverse attribute on the target) on top
-     * of - or instead of, when the {@code <NAME>} collides with a legacy attribute - the existing
-     * schema. Per-row metadata fields are opt-in via the {@code with} clause; omitted = reference-only.
+     * adds one native reference attribute on top of - or instead of, when the {@code <NAME>} collides
+     * with a legacy attribute - the existing schema. Per-row metadata fields are opt-in via the
+     * {@code with} clause; omitted = reference-only.
      *
      * <p>Example:
      * <pre>{@code USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS with FROM_DAT, TO_DAT, AGR_TEXT, ORG_FLAG}</pre>
@@ -808,14 +806,11 @@ public class SapConfiguration extends AbstractConfiguration {
     /**
      * Parses {@link #associations}. Each entry has the form
      * <pre>{@code <sourceClass>.<sourceField> -> <targetClass>.<targetField> as <NAME>
-     *                                 [reverse <REVNAME>] [with <field1>, <field2>, ...]}</pre>
+     *                                 [with <field1>, <field2>, ...]}</pre>
      * Source and target classes are not resolved against the configured {@code tables} /
      * {@code functionModules} aliases here - that needs the full schema, so it happens at
      * schema-build time. The parser checks only syntactic well-formedness and uniqueness of every
-     * forward {@code <NAME>} and every reverse {@code <REVNAME>} across all association lines.
-     *
-     * <p>Clause order when both optional clauses are present is strict: {@code reverse} must come
-     * before {@code with}.
+     * {@code <NAME>} across all association lines.
      */
     void parseAssociationDefinitions() {
         // Idempotent: a standalone re-call must rebuild without flagging the existing entries as duplicates.
@@ -840,7 +835,7 @@ public class SapConfiguration extends AbstractConfiguration {
             if (arrowIdx < 0) {
                 throw new ConfigurationException("missing '->' in association entry '" + raw
                         + "'; expected '<sourceClass>.<sourceField> -> <targetClass>.<targetField> as <NAME>"
-                        + " [reverse <REVNAME>] [with <field>[,<field>...]]'");
+                        + " [with <field>[,<field>...]]'");
             }
             String sourceSpec = def.substring(0, arrowIdx).trim();
             String tail = def.substring(arrowIdx + 2).trim();
@@ -865,30 +860,14 @@ public class SapConfiguration extends AbstractConfiguration {
                 throw new ConfigurationException("missing <NAME> after 'as' in '" + raw + "'");
             }
 
-            // 3) Within 'after as': <NAME> [reverse <REVNAME>] [with <fields>]
-            //    Strict order: 'reverse' must precede 'with' if both are present.
-            Matcher revMatcher = ASSOC_REVERSE_PATTERN.matcher(afterAs);
+            // 3) Within 'after as': <NAME> [with <fields>]
             Matcher withMatcher = ASSOC_WITH_PATTERN.matcher(afterAs);
-            int revStart = revMatcher.find() ? revMatcher.start() : -1;
-            int revEnd = revStart >= 0 ? revMatcher.end() : -1;
             int withStart = withMatcher.find() ? withMatcher.start() : -1;
             int withEnd = withStart >= 0 ? withMatcher.end() : -1;
-            if (revStart >= 0 && withStart >= 0 && withStart < revStart) {
-                throw new ConfigurationException("invalid clause order in '" + raw
-                        + "': 'reverse' must precede 'with' when both are present");
-            }
 
             String namePart;
-            String reversePart = null;
             String withPart = null;
-            if (revStart >= 0 && withStart >= 0) {
-                namePart = afterAs.substring(0, revStart).trim();
-                reversePart = afterAs.substring(revEnd, withStart).trim();
-                withPart = afterAs.substring(withEnd).trim();
-            } else if (revStart >= 0) {
-                namePart = afterAs.substring(0, revStart).trim();
-                reversePart = afterAs.substring(revEnd).trim();
-            } else if (withStart >= 0) {
+            if (withStart >= 0) {
                 namePart = afterAs.substring(0, withStart).trim();
                 withPart = afterAs.substring(withEnd).trim();
             } else {
@@ -938,18 +917,7 @@ public class SapConfiguration extends AbstractConfiguration {
                         + "' (entry '" + raw + "')");
             }
 
-            // 7) Validate the reverse name.
-            if (reversePart != null) {
-                if (reversePart.isEmpty()) {
-                    throw new ConfigurationException("missing <REVNAME> after 'reverse' in '" + raw + "'");
-                }
-                if (reversePart.contains(" ")) {
-                    throw new ConfigurationException("whitespace in <REVNAME> '" + reversePart
-                            + "' in '" + raw + "'");
-                }
-            }
-
-            // 8) Validate and split the with-fields list.
+            // 7) Validate and split the with-fields list.
             List<String> withFields = new ArrayList<>();
             if (withPart != null) {
                 if (withPart.isEmpty()) {
@@ -969,18 +937,14 @@ public class SapConfiguration extends AbstractConfiguration {
                 }
             }
 
-            // 9) Uniqueness check across all forward + reverse names in this configuration.
+            // 8) Uniqueness check across all association names in this configuration.
             if (!usedNames.add(namePart)) {
                 throw new ConfigurationException("duplicate association name '" + namePart + "' in '"
                         + raw + "'");
             }
-            if (reversePart != null && !usedNames.add(reversePart)) {
-                throw new ConfigurationException("reverse name '" + reversePart + "' in '" + raw
-                        + "' collides with another association name (forward or reverse)");
-            }
 
             associationSpecs.put(namePart, new AssociationSpec(namePart, sourceClass, sourceField,
-                    targetClass, targetField, reversePart, withFields));
+                    targetClass, targetField, withFields));
         }
     }
 

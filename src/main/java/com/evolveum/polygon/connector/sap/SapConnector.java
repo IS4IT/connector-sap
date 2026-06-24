@@ -564,11 +564,9 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
     /**
      * For each {@link AssociationSpec} whose source class is {@code classAlias}, adds a
      * SUBJECT-role {@code ConnectorObjectReference} attribute (writable or read-only per
-     * {@code writeable}). For each spec whose <em>target</em> class is {@code classAlias} and
-     * which declared a reverse name, adds a read-only OBJECT-role reference attribute. Collisions
-     * with attributes the build method has already emitted bubble up from ConnId as
-     * {@code IllegalArgumentException}; we rewrap them as {@link ConfigurationException} with the
-     * association name so the diagnostics are clear at validate / init time.
+     * {@code writeable}). Collisions with attributes the build method has already emitted bubble up
+     * from ConnId as {@code IllegalArgumentException}; we rewrap them as {@link ConfigurationException}
+     * with the association name so the diagnostics are clear at validate / init time.
      */
     private void addAssociationAttributes(String classAlias, ObjectClassInfoBuilder objClassBuilder,
             boolean writeable) {
@@ -586,19 +584,6 @@ public class SapConnector implements PoolableConnector, TestOp, SchemaOp, Search
                     throw new ConfigurationException("association '" + spec.getName()
                             + "' name collides with an existing attribute on source class '"
                             + spec.getSourceClass() + "'; pick a non-colliding 'as <NAME>'."
-                            + " Underlying: " + e.getMessage(), e);
-                }
-            }
-            if (spec.getReverseName() != null && isAliasEqual(spec.getTargetClass(), classAlias)) {
-                AttributeInfo reverse = buildReferenceAttributeInfo(spec.getReverseName(),
-                        spec.getSourceClass(), AttributeInfo.RoleInReference.OBJECT, false);
-                try {
-                    objClassBuilder.addAttributeInfo(reverse);
-                } catch (IllegalArgumentException e) {
-                    throw new ConfigurationException("reverse name '" + spec.getReverseName()
-                            + "' (association '" + spec.getName() + "') collides with an existing"
-                            + " attribute on target class '" + spec.getTargetClass()
-                            + "'; pick a non-colliding 'reverse <REVNAME>'."
                             + " Underlying: " + e.getMessage(), e);
                 }
             }

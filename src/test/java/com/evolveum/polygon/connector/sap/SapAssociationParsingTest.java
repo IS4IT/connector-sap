@@ -24,7 +24,6 @@ import java.util.Collections;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,9 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ({@link SapConfiguration#parseAssociationDefinitions()}). No SAP connection required.
  *
  * <p>Verifies the {@code <sourceClass>.<sourceField> -> <targetClass>.<targetField> as <NAME>
- * [reverse <REVNAME>] [with <field>[,<field>...]]} grammar, the resulting
+ * [with <field>[,<field>...]]} grammar, the resulting
  * {@link SapConfiguration#getAssociationSpecs()} map, idempotency under repeated calls,
- * and the cross-line uniqueness guard on forward and reverse names. Class-existence checks
+ * and the cross-line uniqueness guard on association names. Class-existence checks
  * (does the source/target class actually resolve to a {@code <cfg:tables>} or
  * {@code <cfg:functionModules>} alias?) are out of scope here - they belong to validate-time
  * resolution once the schema is known.
@@ -61,7 +60,6 @@ public class SapAssociationParsingTest {
         assertEquals("ACTIVITYGROUPS.AGR_NAME", s.getSourceField());
         assertEquals("ACTIVITYGROUP", s.getTargetClass());
         assertEquals("AGR_NAME", s.getTargetField());
-        assertNull(s.getReverseName(), "no reverse clause declared");
         assertTrue(s.getWithFields().isEmpty(), "no with clause declared");
     }
 
@@ -72,27 +70,6 @@ public class SapAssociationParsingTest {
                         + " with FROM_DAT, TO_DAT, AGR_TEXT, ORG_FLAG");
         AssociationSpec s = cfg.getAssociationSpecs().get("ACTGROUPS");
         assertEquals(Arrays.asList("FROM_DAT", "TO_DAT", "AGR_TEXT", "ORG_FLAG"), s.getWithFields());
-        assertNull(s.getReverseName());
-    }
-
-    @Test
-    public void reverseClauseOnly() {
-        SapConfiguration cfg = parse(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS"
-                        + " reverse ACTGROUP_MEMBERS");
-        AssociationSpec s = cfg.getAssociationSpecs().get("ACTGROUPS");
-        assertEquals("ACTGROUP_MEMBERS", s.getReverseName());
-        assertTrue(s.getWithFields().isEmpty());
-    }
-
-    @Test
-    public void bothClauses_reverseBeforeWith() {
-        SapConfiguration cfg = parse(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS"
-                        + " reverse ACTGROUP_MEMBERS with FROM_DAT, TO_DAT");
-        AssociationSpec s = cfg.getAssociationSpecs().get("ACTGROUPS");
-        assertEquals("ACTGROUP_MEMBERS", s.getReverseName());
-        assertEquals(Arrays.asList("FROM_DAT", "TO_DAT"), s.getWithFields());
     }
 
     @Test
@@ -119,12 +96,11 @@ public class SapAssociationParsingTest {
     }
 
     @Test
-    public void caseInsensitive_asReverseWithKeywords() {
+    public void caseInsensitive_asWithKeywords() {
         SapConfiguration cfg = parse(
                 "USER.PROFILES.BAPIPROF -> PROFILE.BAPIPROF AS USRPROFILES"
-                        + " REVERSE PROFILE_MEMBERS WITH BAPIPTEXT");
+                        + " WITH BAPIPTEXT");
         AssociationSpec s = cfg.getAssociationSpecs().get("USRPROFILES");
-        assertEquals("PROFILE_MEMBERS", s.getReverseName());
         assertEquals(Collections.singletonList("BAPIPTEXT"), s.getWithFields());
     }
 
@@ -157,29 +133,6 @@ public class SapAssociationParsingTest {
                 "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS",
                 "USER.PROFILES.BAPIPROF       -> PROFILE.BAPIPROF      as ACTGROUPS"),
                 "two associations sharing one forward name must be rejected");
-    }
-
-    @Test
-    public void duplicateReverseName_rejected() {
-        assertThrows(ConfigurationException.class, () -> parse(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS reverse MEMBERS",
-                "USER.PROFILES.BAPIPROF       -> PROFILE.BAPIPROF      as USRPROFILES reverse MEMBERS"));
-    }
-
-    @Test
-    public void forwardCollidesWithReverse_rejected() {
-        assertThrows(ConfigurationException.class, () -> parse(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS reverse MEMBERS",
-                "USER.PROFILES.BAPIPROF       -> PROFILE.BAPIPROF      as MEMBERS"),
-                "forward name colliding with an earlier reverse name must be rejected");
-    }
-
-    @Test
-    public void reverseCollidesWithForward_rejected() {
-        assertThrows(ConfigurationException.class, () -> parse(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS",
-                "USER.PROFILES.BAPIPROF       -> PROFILE.BAPIPROF      as USRPROFILES reverse ACTGROUPS"),
-                "reverse name colliding with an earlier forward name must be rejected");
     }
 
     @Test
@@ -227,12 +180,6 @@ public class SapAssociationParsingTest {
     }
 
     @Test
-    public void emptyReverseName_rejected() {
-        assertThrows(ConfigurationException.class, () -> parse(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS reverse "));
-    }
-
-    @Test
     public void emptyWithClause_rejected() {
         assertThrows(ConfigurationException.class, () -> parse(
                 "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS with "));
@@ -247,20 +194,11 @@ public class SapAssociationParsingTest {
     }
 
     @Test
-    public void withBeforeReverse_rejected() {
-        assertThrows(ConfigurationException.class, () -> parse(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS"
-                        + " with FROM_DAT reverse MEMBERS"),
-                "'reverse' must precede 'with' in v1");
-    }
-
-    @Test
     public void whitespaceTolerated() {
         SapConfiguration cfg = parse(
                 "  USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS  "
-                        + "  reverse  MEMBERS    with  FROM_DAT  ,  TO_DAT   ");
+                        + "  with  FROM_DAT  ,  TO_DAT   ");
         AssociationSpec s = cfg.getAssociationSpecs().get("ACTGROUPS");
-        assertEquals("MEMBERS", s.getReverseName());
         assertEquals(Arrays.asList("FROM_DAT", "TO_DAT"), s.getWithFields());
     }
 

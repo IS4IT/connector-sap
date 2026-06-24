@@ -27,8 +27,7 @@ import java.util.List;
  *
  * <p>Created by the parser in {@code SapConfiguration#parseAssociationDefinitions}; consumed at
  * schema-build time to add an {@code AttributeInfo} of type {@code ConnectorObjectReference} to the
- * source class (and optionally a reverse {@code OBJECT}-role attribute on the target class), and at
- * read/write time to translate row values to/from references.
+ * source class, and at read/write time to translate row values to/from references.
  */
 public class AssociationSpec {
 
@@ -37,24 +36,22 @@ public class AssociationSpec {
     private final String sourceField;
     private final String targetClass;
     private final String targetField;
-    private final String reverseName;
     private final List<String> withFields;
 
     public AssociationSpec(String name, String sourceClass, String sourceField, String targetClass,
-            String targetField, String reverseName, List<String> withFields) {
+            String targetField, List<String> withFields) {
         this.name = name;
         this.sourceClass = sourceClass;
         this.sourceField = sourceField;
         this.targetClass = targetClass;
         this.targetField = targetField;
-        this.reverseName = reverseName;
         this.withFields = withFields == null
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(withFields));
     }
 
     /** The attribute name (as declared by {@code as <NAME>}). The {@code ConnectorObjectReference}
-     *  attribute on the source class. Unique across all forward and reverse names. */
+     *  attribute on the source class. Unique across all association names. */
     public String getName() {
         return name;
     }
@@ -85,22 +82,6 @@ public class AssociationSpec {
         return targetField;
     }
 
-    /**
-     * Optional reverse-direction attribute name on the target class (null when no {@code reverse}
-     * clause was given - forward-only association).
-     *
-     * <p>v1 limitation: when set, the connector adds the reverse {@code ConnectorObjectReference}
-     * attribute to the target class's schema (so midPoint understands the relationship from the
-     * target side and the GUI can offer navigation), but does NOT populate values. The forward
-     * direction (source -&gt; target) carries the live data; reverse navigation goes through a
-     * query on the source class. Reverse-value population is deferred to a future version because
-     * cheap server-side lookups only exist for table-backed sources, while USER and FM-backed
-     * sources would need substantial new code paths.
-     */
-    public String getReverseName() {
-        return reverseName;
-    }
-
     /** Sibling fields from the source row that are attached as ConnId 1.6 attributes-on-association
      *  values on each {@code ConnectorObjectReference}. Empty list = reference-only, no metadata. */
     public List<String> getWithFields() {
@@ -113,9 +94,6 @@ public class AssociationSpec {
                 .append(sourceClass).append('.').append(sourceField)
                 .append(" -> ")
                 .append(targetClass).append('.').append(targetField);
-        if (reverseName != null) {
-            sb.append(", reverse=").append(reverseName);
-        }
         if (!withFields.isEmpty()) {
             sb.append(", with=").append(withFields);
         }
