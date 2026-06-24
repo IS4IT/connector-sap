@@ -676,8 +676,16 @@ public class SapResourceLiveTest {
     private static void purgeTestResources() {
         try {
             HttpResponse<String> r = send("POST", "/resources/search", "<query xmlns=\"" + NS_QUERY + "\"/>", "application/xml");
-            if (r.statusCode() != 200) {
-                LOG.warn("purge: listing resources returned HTTP {0} - skipping pre-run cleanup", r.statusCode());
+            // midPoint returns its own non-2xx-looking codes for a non-success operation result while
+            // still sending the full object list in the body: 250 = PARTIAL_ERROR, 240 = HANDLED_ERROR
+            // (see midPoint AbstractRestController#createResponse). The resource search legitimately comes
+            // back 250 whenever any stored resource has a partial-error fetchResult - e.g. the intentionally
+            // broken zz-test-sap-bad-table this very test leaves behind - so requiring a strict 200 here
+            // permanently disables cleanup and the stable zz-test-sap-* names then collide (HTTP 409) on the
+            // next run. Accept 200/240/250: the body is present and parseable in all three cases.
+            int sc = r.statusCode();
+            if (sc != 200 && sc != 240 && sc != 250) {
+                LOG.warn("purge: listing resources returned HTTP {0} - skipping pre-run cleanup", sc);
                 return;
             }
             NodeList resources = xpathNodes(parse(r.body()), "//*[local-name()='object'][@oid]");
