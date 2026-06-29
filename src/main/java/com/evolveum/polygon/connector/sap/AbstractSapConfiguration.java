@@ -39,8 +39,19 @@ import static org.identityconnectors.common.StringUtil.isNotEmpty;
  * {@code BAPI_USER_*} knobs; {@link SapGenericConfiguration} (read-only) adds nothing.
  * <p>
  * ConnId enumerates {@code @ConfigurationProperty} getters including inherited ones, so the properties
- * declared here appear in every subclass's configuration schema with their original names and {@code order},
- * which is what keeps the existing {@link SapConfiguration}-based resources working byte-for-byte.
+ * declared here appear in every subclass's configuration schema. The {@code order} values follow functional
+ * bands so the GUI groups them sensibly:
+ * <ul>
+ *   <li>{@code 10-59} - connection (server/logon, authentication, SNC, connection pool, tracing)</li>
+ *   <li>{@code 60-79} - general behaviour (truncation/warning handling, test probe, naming, non-fatal codes)</li>
+ *   <li>{@code 100-199} - the concrete connector's object-type parameters. Left free in this base so that
+ *       SAP-UM ({@link SapConfiguration}) and a future SAP-HCM configuration occupy the same slot - after
+ *       the connection settings and before the shared read "helpers".</li>
+ *   <li>{@code 200-299} - the shared table / function-module read configuration (the "helper" object types,
+ *       which are secondary to a writing connector's own object type).</li>
+ * </ul>
+ * Existing resources reference configuration properties by name, not by {@code order}, so re-banding the
+ * order only changes the GUI grouping and never affects stored resources.
  */
 public abstract class AbstractSapConfiguration extends AbstractConfiguration {
 
@@ -812,7 +823,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         return ObjectClass.ACCOUNT_NAME;
     }
 
-    @ConfigurationProperty(order = 1, displayMessageKey = "sap.config.loadBalancing",
+    @ConfigurationProperty(order = 10, displayMessageKey = "sap.config.loadBalancing",
             helpMessageKey = "sap.config.loadBalancing.help")
     public Boolean getLoadBalancing() {
         return loadBalancing;
@@ -822,7 +833,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.loadBalancing = loadBalancing;
     }
 
-    @ConfigurationProperty(order = 2, displayMessageKey = "sap.config.host",
+    @ConfigurationProperty(order = 11, displayMessageKey = "sap.config.host",
             helpMessageKey = "sap.config.host.help")
     public String getHost() {
         return host;
@@ -832,7 +843,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.host = host;
     }
 
-    @ConfigurationProperty(order = 3, displayMessageKey = "sap.config.port",
+    @ConfigurationProperty(order = 12, displayMessageKey = "sap.config.port",
             helpMessageKey = "sap.config.port.help")
     public String getPort() {
         return port;
@@ -842,7 +853,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.port = port;
     }
 
-    @ConfigurationProperty(order = 4, displayMessageKey = "sap.config.user",
+    @ConfigurationProperty(order = 20, displayMessageKey = "sap.config.user",
             helpMessageKey = "sap.config.user.help")
     public String getUser() {
         return user;
@@ -852,7 +863,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.user = user;
     }
 
-    @ConfigurationProperty(order = 5, displayMessageKey = "sap.config.password",
+    @ConfigurationProperty(order = 21, displayMessageKey = "sap.config.password",
             helpMessageKey = "sap.config.password.help")
     public GuardedString getPassword() {
         return password;
@@ -866,7 +877,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.password = new GuardedString(plainPassword.toCharArray());
     }
 
-    @ConfigurationProperty(order = 6, displayMessageKey = "sap.config.logonGroup",
+    @ConfigurationProperty(order = 13, displayMessageKey = "sap.config.logonGroup",
             helpMessageKey = "sap.config.logonGroup.help")
     public String getLogonGroup() {
         return logonGroup;
@@ -876,7 +887,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.logonGroup = logonGroup;
     }
 
-    @ConfigurationProperty(order = 7, displayMessageKey = "sap.config.systemId",
+    @ConfigurationProperty(order = 14, displayMessageKey = "sap.config.systemId",
             helpMessageKey = "sap.config.systemId.help")
     public String getSystemId() {
         return systemId;
@@ -886,7 +897,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.systemId = systemId;
     }
 
-    @ConfigurationProperty(order = 8, displayMessageKey = "sap.config.systemNumber",
+    @ConfigurationProperty(order = 15, displayMessageKey = "sap.config.systemNumber",
             helpMessageKey = "sap.config.systemNumber.help")
     public String getSystemNumber() {
         return systemNumber;
@@ -896,7 +907,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.systemNumber = systemNumber;
     }
 
-    @ConfigurationProperty(order = 9, displayMessageKey = "sap.config.client",
+    @ConfigurationProperty(order = 16, displayMessageKey = "sap.config.client",
             helpMessageKey = "sap.config.client.help")
     public String getClient() {
         return client;
@@ -906,7 +917,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.client = client;
     }
 
-    @ConfigurationProperty(order = 10, displayMessageKey = "sap.config.destinationName",
+    @ConfigurationProperty(order = 18, displayMessageKey = "sap.config.destinationName",
             helpMessageKey = "sap.config.destinationName.help")
     public String getDestinationName() {
         return destinationName;
@@ -923,7 +934,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.destinationName = destinationName;
     }
 
-    @ConfigurationProperty(order = 11, displayMessageKey = "sap.config.lang",
+    @ConfigurationProperty(order = 17, displayMessageKey = "sap.config.lang",
             helpMessageKey = "sap.config.lang.help")
     public String getLang() {
         return lang;
@@ -933,7 +944,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.lang = lang;
     }
 
-    @ConfigurationProperty(order = 12, displayMessageKey = "sap.config.failWhenTruncating",
+    @ConfigurationProperty(order = 60, displayMessageKey = "sap.config.failWhenTruncating",
             helpMessageKey = "sap.config.failWhenTruncating.help")
     public Boolean getFailWhenTruncating() {
         return failWhenTruncating;
@@ -943,7 +954,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.failWhenTruncating = failWhenTruncating;
     }
 
-    @ConfigurationProperty(order = 13, displayMessageKey = "sap.config.failWhenWarning",
+    @ConfigurationProperty(order = 61, displayMessageKey = "sap.config.failWhenWarning",
             helpMessageKey = "sap.config.failWhenWarning.help")
     public Boolean getFailWhenWarning() {
         return failWhenWarning;
@@ -953,7 +964,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.failWhenWarning = failWhenWarning;
     }
 
-    @ConfigurationProperty(order = 15, displayMessageKey = "sap.config.testBapiFunctionPermission",
+    @ConfigurationProperty(order = 63, displayMessageKey = "sap.config.testBapiFunctionPermission",
             helpMessageKey = "sap.config.testBapiFunctionPermission.help")
     public Boolean getTestBapiFunctionPermission() {
         return testBapiFunctionPermission;
@@ -963,7 +974,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.testBapiFunctionPermission = testBapiFunctionPermission;
     }
 
-    @ConfigurationProperty(order = 16, displayMessageKey = "sap.config.tables",
+    @ConfigurationProperty(order = 200, displayMessageKey = "sap.config.tables",
             helpMessageKey = "sap.config.tables.help")
     public String[] getTables() {
         return tables;
@@ -973,7 +984,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.tables = tables;
     }
 
-    @ConfigurationProperty(order = 20, displayMessageKey = "sap.config.useNativeNames",
+    @ConfigurationProperty(order = 64, displayMessageKey = "sap.config.useNativeNames",
             helpMessageKey = "sap.config.useNativeNames.help")
     public Boolean getUseNativeNames() {
         return useNativeNames;
@@ -983,7 +994,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.useNativeNames = useNativeNames;
     }
 
-    @ConfigurationProperty(order = 21, displayMessageKey = "sap.config.poolCapacity",
+    @ConfigurationProperty(order = 40, displayMessageKey = "sap.config.poolCapacity",
             helpMessageKey = "sap.config.poolCapacity.help")
     public String getPoolCapacity() {
         return poolCapacity;
@@ -993,7 +1004,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.poolCapacity = poolCapacity;
     }
 
-    @ConfigurationProperty(order = 22, displayMessageKey = "sap.config.peakLimit",
+    @ConfigurationProperty(order = 41, displayMessageKey = "sap.config.peakLimit",
             helpMessageKey = "sap.config.peakLimit.help")
     public String getPeakLimit() {
         return peakLimit;
@@ -1003,7 +1014,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.peakLimit = peakLimit;
     }
 
-    @ConfigurationProperty(order = 23, displayMessageKey = "sap.config.sncLibrary",
+    @ConfigurationProperty(order = 31, displayMessageKey = "sap.config.sncLibrary",
             helpMessageKey = "sap.config.sncLibrary.help")
     public String getSncLibrary() {
         return sncLibrary;
@@ -1013,7 +1024,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.sncLibrary = sncLibrary;
     }
 
-    @ConfigurationProperty(order = 24, displayMessageKey = "sap.config.sncMode",
+    @ConfigurationProperty(order = 30, displayMessageKey = "sap.config.sncMode",
             helpMessageKey = "sap.config.sncMode.help")
     public String getSncMode() {
         return sncMode;
@@ -1023,7 +1034,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.sncMode = sncMode;
     }
 
-    @ConfigurationProperty(order = 25, displayMessageKey = "sap.config.sncMyName",
+    @ConfigurationProperty(order = 32, displayMessageKey = "sap.config.sncMyName",
             helpMessageKey = "sap.config.sncMyName.help")
     public String getSncMyName() {
         return sncMyName;
@@ -1033,7 +1044,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.sncMyName = sncMyName;
     }
 
-    @ConfigurationProperty(order = 26, displayMessageKey = "sap.config.sncPartnerName",
+    @ConfigurationProperty(order = 33, displayMessageKey = "sap.config.sncPartnerName",
             helpMessageKey = "sap.config.sncPartnerName.help")
     public String getSncPartnerName() {
         return sncPartnerName;
@@ -1043,7 +1054,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.sncPartnerName = sncPartnerName;
     }
 
-    @ConfigurationProperty(order = 27, displayMessageKey = "sap.config.sncQoP",
+    @ConfigurationProperty(order = 34, displayMessageKey = "sap.config.sncQoP",
             helpMessageKey = "sap.config.sncQoP.help")
     public String getSncQoP() {
         return sncQoP;
@@ -1053,7 +1064,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.sncQoP = sncQoP;
     }
 
-    @ConfigurationProperty(order = 28, displayMessageKey = "sap.config.x509Cert",
+    @ConfigurationProperty(order = 22, displayMessageKey = "sap.config.x509Cert",
             helpMessageKey = "sap.config.x509Cert.help")
     public String getX509Cert() {
         return x509Cert;
@@ -1063,7 +1074,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.x509Cert = x509Cert;
     }
 
-    @ConfigurationProperty(order = 29, displayMessageKey = "sap.config.cpicTrace",
+    @ConfigurationProperty(order = 53, displayMessageKey = "sap.config.cpicTrace",
             helpMessageKey = "sap.config.cpicTrace.help")
     public String getCpicTrace() {
         return cpicTrace;
@@ -1073,7 +1084,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.cpicTrace = cpicTrace;
     }
 
-    @ConfigurationProperty(order = 30, displayMessageKey = "sap.config.trace",
+    @ConfigurationProperty(order = 50, displayMessageKey = "sap.config.trace",
             helpMessageKey = "sap.config.trace.help")
     public String getTrace() {
         return trace;
@@ -1083,7 +1094,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.trace = trace;
     }
 
-    @ConfigurationProperty(order = 31, displayMessageKey = "sap.config.traceLevel",
+    @ConfigurationProperty(order = 51, displayMessageKey = "sap.config.traceLevel",
             helpMessageKey = "sap.config.traceLevel.help")
     public String getTraceLevel() {
         return traceLevel;
@@ -1093,7 +1104,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.traceLevel = traceLevel;
     }
 
-    @ConfigurationProperty(order = 32, displayMessageKey = "sap.config.tracePath",
+    @ConfigurationProperty(order = 52, displayMessageKey = "sap.config.tracePath",
             helpMessageKey = "sap.config.tracePath.help")
     public String getTracePath() {
         return tracePath;
@@ -1103,7 +1114,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.tracePath = tracePath;
     }
 
-    @ConfigurationProperty(order = 34, displayMessageKey = "sap.config.nonFatalErrorCodes",
+    @ConfigurationProperty(order = 62, displayMessageKey = "sap.config.nonFatalErrorCodes",
             helpMessageKey = "sap.config.nonFatalErrorCodes.help")
     public String[] getNonFatalErrorCodes() {
         return nonFatalErrorCodes;
@@ -1113,7 +1124,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.nonFatalErrorCodes = nonFatalErrorCodes;
     }
 
-    @ConfigurationProperty(order = 39, displayMessageKey = "sap.config.subTables",
+    @ConfigurationProperty(order = 202, displayMessageKey = "sap.config.subTables",
             helpMessageKey = "sap.config.subTables.help")
     public String[] getSubTables() {
         return subTables;
@@ -1123,7 +1134,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.subTables = subTables;
     }
 
-    @ConfigurationProperty(order = 40, displayMessageKey = "sap.config.tableReadFunction",
+    @ConfigurationProperty(order = 201, displayMessageKey = "sap.config.tableReadFunction",
             helpMessageKey = "sap.config.tableReadFunction.help")
     public String getTableReadFunction() {
         return tableReadFunction;
@@ -1133,7 +1144,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         this.tableReadFunction = tableReadFunction;
     }
 
-    @ConfigurationProperty(order = 42, displayMessageKey = "sap.config.functionModules",
+    @ConfigurationProperty(order = 203, displayMessageKey = "sap.config.functionModules",
             helpMessageKey = "sap.config.functionModules.help")
     public String[] getFunctionModules() {
         return functionModules;
@@ -1170,7 +1181,7 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
         return functionModuleKeyCandidates;
     }
 
-    @ConfigurationProperty(order = 43, displayMessageKey = "sap.config.associations",
+    @ConfigurationProperty(order = 204, displayMessageKey = "sap.config.associations",
             helpMessageKey = "sap.config.associations.help")
     public String[] getAssociations() {
         return associations;

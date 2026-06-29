@@ -26,8 +26,10 @@ import java.util.Arrays;
 /**
  * Configuration for the SAP user-management ("SAP-UM") connector {@link SapConnector}: the shared connection
  * and table/function-module read settings come from {@link AbstractSapConfiguration}; this class adds the
- * account ({@code BAPI_USER_*}) specific knobs. The shared properties keep their original names and
- * {@code order} (inherited), so existing midPoint resources continue to work unchanged after the split.
+ * account ({@code BAPI_USER_*}) specific knobs. Those knobs use the connector-specific {@code order} band
+ * (100-199, see {@link AbstractSapConfiguration}), so in the GUI they appear after the connection settings
+ * and before the shared table/function-module read "helpers". Resources reference properties by name, so the
+ * ordering is purely cosmetic and existing SapConnector resources keep working unchanged.
  */
 public class SapConfiguration extends AbstractSapConfiguration {
 
@@ -159,7 +161,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         return Boolean.TRUE.equals(useNativeClassNames) ? "USER" : ObjectClass.ACCOUNT_NAME;
     }
 
-    @ConfigurationProperty(order = 14, displayMessageKey = "sap.config.useTransaction",
+    @ConfigurationProperty(order = 110, displayMessageKey = "sap.config.useTransaction",
             helpMessageKey = "sap.config.useTransaction.help")
     public Boolean getUseTransaction() {
         return useTransaction;
@@ -169,7 +171,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.useTransaction = useTransaction;
     }
 
-    @ConfigurationProperty(order = 17, displayMessageKey = "sap.config.tableParameterNames",
+    @ConfigurationProperty(order = 101, displayMessageKey = "sap.config.tableParameterNames",
             helpMessageKey = "sap.config.tableParameterNames.help")
     public String[] getTableParameterNames() {
         return tableParameterNames;
@@ -179,7 +181,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.tableParameterNames = tableParameterNames;
     }
 
-    @ConfigurationProperty(order = 18, displayMessageKey = "sap.config.changePasswordAtNextLogon",
+    @ConfigurationProperty(order = 111, displayMessageKey = "sap.config.changePasswordAtNextLogon",
             helpMessageKey = "sap.config.changePasswordAtNextLogon.help")
     public Boolean getChangePasswordAtNextLogon() {
         return changePasswordAtNextLogon;
@@ -189,7 +191,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.changePasswordAtNextLogon = changePasswordAtNextLogon;
     }
 
-    @ConfigurationProperty(order = 19, displayMessageKey = "sap.config.alsoReadLoginInfo",
+    @ConfigurationProperty(order = 112, displayMessageKey = "sap.config.alsoReadLoginInfo",
             helpMessageKey = "sap.config.alsoReadLoginInfo.help")
     public Boolean getAlsoReadLoginInfo() {
         return alsoReadLoginInfo;
@@ -199,7 +201,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.alsoReadLoginInfo = alsoReadLoginInfo;
     }
 
-    @ConfigurationProperty(order = 41, displayMessageKey = "sap.config.useNativeClassNames",
+    @ConfigurationProperty(order = 100, displayMessageKey = "sap.config.useNativeClassNames",
             helpMessageKey = "sap.config.useNativeClassNames.help")
     public Boolean getUseNativeClassNames() {
         return useNativeClassNames;
@@ -209,7 +211,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.useNativeClassNames = useNativeClassNames;
     }
 
-    @ConfigurationProperty(order = 33, displayMessageKey = "sap.config.read.only.params",
+    @ConfigurationProperty(order = 102, displayMessageKey = "sap.config.read.only.params",
             helpMessageKey = "sap.config.read.only.params.help")
     public String[] getReadOnlyParams() {
         return readOnlyParams;
@@ -219,7 +221,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.readOnlyParams = readOnlyParams;
     }
 
-    @ConfigurationProperty(order = 34, displayMessageKey = "sap.config.hideIndirectActivitygroups",
+    @ConfigurationProperty(order = 114, displayMessageKey = "sap.config.hideIndirectActivitygroups",
             helpMessageKey = "sap.config.hideIndirectActivitygroups.help")
     public Boolean getHideIndirectActivitygroups() {
         return hideIndirectActivitygroups;
@@ -229,7 +231,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.hideIndirectActivitygroups = hideIndirectActivitygroups;
     }
 
-    @ConfigurationProperty(order = 35, displayMessageKey = "sap.config.pwdChangeErrorIsFatal",
+    @ConfigurationProperty(order = 116, displayMessageKey = "sap.config.pwdChangeErrorIsFatal",
             helpMessageKey = "sap.config.pwdChangeErrorIsFatal.help")
     public Boolean getPwdChangeErrorIsFatal() {
         return pwdChangeErrorIsFatal;
@@ -239,7 +241,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.pwdChangeErrorIsFatal = pwdChangeErrorIsFatal;
     }
 
-    @ConfigurationProperty(order = 36, displayMessageKey = "sap.config.mergeAgrNameWithExistingAcitivitygroupsValue",
+    @ConfigurationProperty(order = 115, displayMessageKey = "sap.config.mergeAgrNameWithExistingAcitivitygroupsValue",
             helpMessageKey = "sap.config.mergeAgrNameWithExistingAcitivitygroupsValue.help")
     public Boolean getMergeAgrNameWithExistingAcitivitygroupsValue() {
         return mergeAgrNameWithExistingAcitivitygroupsValue;
@@ -249,7 +251,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.mergeAgrNameWithExistingAcitivitygroupsValue = mergeAgrNameWithExistingAcitivitygroupsValue;
     }
 
-    @ConfigurationProperty(order = 37, displayMessageKey = "sap.config.baseAccountQuery",
+    @ConfigurationProperty(order = 117, displayMessageKey = "sap.config.baseAccountQuery",
             helpMessageKey = "sap.config.baseAccountQuery.help")
     public String getBaseAccountQuery() {
         return baseAccountQuery;
@@ -259,7 +261,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.baseAccountQuery = baseAccountQuery;
     }
 
-    @ConfigurationProperty(order = 38, displayMessageKey = "sap.config.considerGlobalLock",
+    @ConfigurationProperty(order = 113, displayMessageKey = "sap.config.considerGlobalLock",
             helpMessageKey = "sap.config.considerGlobalLock.help")
     public boolean getConsiderGlobalLock() {
         return this.considerGlobalLock;
