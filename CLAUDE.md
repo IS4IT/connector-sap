@@ -44,32 +44,56 @@ mvn test -Dtest=SapTableParsingTest#methodName   # one test method
 
 ## Architecture
 
-Two classes carry almost everything:
+The bundle ships **two** ConnId connectors that share a common base (the `connector-ldap` pattern):
 
-- **`SapConnector`** implements the ConnId SPI: `PoolableConnector, TestOp, SchemaOp,
-  SearchOp<SapFilter>, CreateOp, DeleteOp, UpdateOp, SyncOp, ScriptOnConnectorOp`. It builds the
-  schema, dispatches `executeQuery`/`create`/`update`/`delete`/`sync` by object class, and does all
-  JCo calls (BAPI invocation, structure/table marshalling).
-- **`SapConfiguration`** holds every `@ConfigurationProperty` and, in `validate()`, parses the
-  string-array config knobs into the lookup maps the connector uses. `validate()` re-runs the
-  `parse*` methods idempotently (they `clear()` first), so calling it twice is safe.
+- **`AbstractSapConnector<C extends AbstractSapConfiguration>`** — the shared base, *not* itself a
+  `@ConnectorClass`. Implements `PoolableConnector, TestOp, SchemaOp, SearchOp<SapFilter>, SyncOp,
+  ScriptOnConnectorOp`: JCo connection lifecycle, the generic **table** and **function-module** read
+  paths, sub-tables, FM-trigger `sync()`, the associations schema side, the generic `test()` probes,
+  and all JCo marshalling. It deliberately does **not** implement `CreateOp/UpdateOp/DeleteOp`. It
+  exposes **protected hooks** (`addConnectorSpecificObjectClasses`, `executeConnectorSpecificQuery`,
+  `syncConnectorSpecific`, `connectorSpecificLatestSyncToken`, `probeConnectorSpecificFunctions`,
+  `afterTestProbe`, `mapConnectorSpecificError`, `initConnectorSpecific`) that subclasses override to
+  add their own object classes/behaviour. Dispatch (`executeQuery`/`sync`/`getLatestSyncToken`/`test`/
+  `schema`/`parseReturnMessages`) is **hook-first**, so a subclass's classes win over table/FM aliases.
+  `schema()` uses `new SchemaBuilder(getClass())` so each concrete connector reports its own SPI ops.
+- **`SapConnector`** (`@ConnectorClass`, FQN unchanged) — the SAP user-management ("SAP-UM") connector:
+  `extends AbstractSapConnector<SapConfiguration> implements CreateOp, DeleteOp, UpdateOp`. Adds the
+  Account/`PROFILE` object classes and all `BAPI_USER_*` account create/update/delete/sync/password/
+  role logic by overriding the hooks.
+- **`SapGenericConnector`** (`@ConnectorClass`) — a **read-only** connector:
+  `extends AbstractSapConnector<SapGenericConfiguration>` with no write SPI and *no* hook overrides, so
+  it exposes only the table-/function-module-backed object classes and needs none of the `BAPI_USER_*`
+  function modules. (A future `SapHCMConnector` for HCM read + Infotype 105 write would extend the same
+  base and re-add the write ops.)
+
+**Configuration mirrors the connector hierarchy.** **`AbstractSapConfiguration`** holds the shared
+`@ConfigurationProperty` knobs (connection + table/FM read) and, in `validate()`, parses the
+string-array config into the lookup maps; `validate()` re-runs the `parse*` methods idempotently (they
+`clear()` first). **`SapConfiguration`** extends it with the SAP-UM-only params (and overrides
+`getAccountClassName()` to honour `useNativeClassNames`); **`SapGenericConfiguration`** extends it and
+adds nothing. ConnId picks up inherited `@ConfigurationProperty` getters, so each connector's config
+schema = base props (+ its own). Property `order` ints are preserved across the split, so existing
+`SapConnector` resources are unaffected.
 
 **JCo connection.** `CustomDestinationDataProvider` is registered once with the JCo `Environment`;
-`SapConfiguration.getDestinationProperties()` produces the JCo destination properties (direct or
+`AbstractSapConfiguration.getDestinationProperties()` produces the JCo destination properties (direct or
 load-balanced logon, plus optional **SNC** / **x509** certificate auth instead of a password).
 
-**Object classes** the schema exposes, and how `executeQuery` routes them:
-- **Account** — SAP users via the `BAPI_USER_*` family (`BAPI_USER_GETLIST`, `BAPI_USER_GET_DETAIL`,
-  `BAPI_USER_CREATE1`, `BAPI_USER_CHANGE`, lock/unlock, password, role/profile assign…). The ConnId
-  class name is `__ACCOUNT__` by default, or `USER` when `useNativeClassNames=true`
-  (`SapConfiguration.getAccountClassName()` is the single source of truth for this comparison).
-- **`PROFILE`** — SAP profiles.
+**Object classes** the schema exposes, and how `executeQuery` routes them (the first two are
+`SapConnector`-only, via the UM hooks; the last two are shared by **both** connectors, in the base):
+- **Account** *(SapConnector only)* — SAP users via the `BAPI_USER_*` family (`BAPI_USER_GETLIST`,
+  `BAPI_USER_GET_DETAIL`, `BAPI_USER_CREATE1`, `BAPI_USER_CHANGE`, lock/unlock, password, role/profile
+  assign…). The ConnId class name is `__ACCOUNT__` by default, or `USER` when `useNativeClassNames=true`
+  (`SapConfiguration.getAccountClassName()` is the single source of truth for this comparison; the base
+  `AbstractSapConfiguration.getAccountClassName()` returns `__ACCOUNT__`, which never matches an alias).
+- **`PROFILE`** *(SapConnector only)* — SAP profiles.
 - **Table-backed classes** — one ConnId object class per `tables` alias (e.g. `AGR_DEFINE as
   ACTIVITYGROUP` → object class `ACTIVITYGROUP`).
 - **Function-module-backed classes** — one per `functionModules` alias, read via a custom Z read FM,
   optionally synced via a trigger FM.
 
-**Alias, not table, is the key.** Throughout `SapConfiguration` the maps (`tableNames`, `tableKeys`,
+**Alias, not table, is the key.** Throughout `AbstractSapConfiguration` the maps (`tableNames`, `tableKeys`,
 `tableIgnores`, `tableMetadatas`, `tableWhere`, sub-tables, FM metadata) are keyed by the **alias =
 ConnId object class**, never by the SAP table name. The same SAP table can therefore back several
 object classes with different WHERE clauses (`AGR_DEFINE as ACTIVITYGROUP` vs `AGR_DEFINE as
@@ -78,8 +102,9 @@ AUDITROLES WHERE …`). Aliases must be unique across `tables` and `functionModu
 ### The configuration mini-languages
 
 Several connector features are driven by string-array properties with their own grammar (all
-documented in detail in the Javadoc on the corresponding fields in `SapConfiguration`). When changing
-parsing, that Javadoc is the spec and the `*ParsingTest` classes are the guard:
+documented in detail in the Javadoc on the corresponding fields in `AbstractSapConfiguration`, except
+`tableParameterNames` which is SAP-UM-only and lives on `SapConfiguration`). When changing parsing,
+that Javadoc is the spec and the `*ParsingTest` classes are the guard:
 
 - **`tables`** — defines table object classes. Two modes, selected by **`tableReadFunction`**:
   - `RFC_GET_TABLE_ENTRIES` (default, legacy): positional `TABLE as ALIAS=COL:len:KEY|IGNORE,...`;
