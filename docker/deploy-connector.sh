@@ -165,6 +165,50 @@ else
     fi
 fi
 
+# --- Force fresh connector schemas (must run BEFORE the restart, while the old server is still up) ---
+# midPoint builds a ConnectorType's configuration schema once per connector key (bundle + version +
+# class) and does NOT rebuild it on restart when the version is unchanged - e.g. a -SNAPSHOT. So a
+# config-schema change in a rebuilt bundle stays invisible in the GUI (and via REST) until the cached
+# ConnectorType is removed. Delete this bundle's SAP connectors via REST now; on the restart below
+# midPoint rediscovers them and builds the schema from the freshly-copied JAR. The resource template
+# references the connector by a filter (connectorType=... and available=true), not a fixed OID, so it
+# re-resolves to the rediscovered object. Best-effort and non-fatal: skipped if midPoint is unreachable
+# (cold stack / first deploy), and a connector that refuses to delete simply keeps its old schema.
+MP_PORT=$(grep -E '^MP_PORT=' "${SCRIPT_DIR}/.env" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]' || true)
+MP_PORT=${MP_PORT:-8080}
+mp_prop() {   # read a midpoint.* override from test.properties (else empty), set -e safe
+    local v=""
+    if [[ -f "${PROPS}" ]]; then
+        v=$(grep -E "^${1}=" "${PROPS}" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]' || true)
+    fi
+    printf '%s' "${v}"
+}
+MP_URL=$(mp_prop midpoint.url);       MP_URL=${MP_URL:-http://localhost:${MP_PORT}/midpoint}
+MP_USER=$(mp_prop midpoint.user);     MP_USER=${MP_USER:-administrator}
+MP_PASS=$(mp_prop midpoint.password); MP_PASS=${MP_PASS:-T3stPw890uio}
+MP_REST="${MP_URL%/}/ws/rest"
+
+if curl -fsS -o /dev/null --max-time 5 -u "${MP_USER}:${MP_PASS}" -H 'Accept: application/xml' "${MP_REST}/connectors" 2>/dev/null; then
+    # tr each '<' to a newline so every tag is on its own line, then pair each object's oid with its
+    # connectorType (the opening <...object oid="..."> line always precedes its <connectorType> line).
+    sap_oids=$(curl -fsS --max-time 20 -u "${MP_USER}:${MP_PASS}" -H 'Accept: application/xml' "${MP_REST}/connectors" 2>/dev/null \
+        | tr '<' '\n' \
+        | grep -oE 'object oid="[0-9a-f-]{36}"|connectorType>com\.evolveum\.polygon\.connector\.sap\.[A-Za-z]+' \
+        | awk '/^object oid=/ { oid = substr($0, 13, 36) } /^connectorType>/ { print oid }' \
+        | sort -u || true)
+    if [[ -n "${sap_oids}" ]]; then
+        echo "==> Removing cached SAP ConnectorType objects so their schema is rebuilt from the new bundle"
+        for oid in ${sap_oids}; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE --max-time 30 -u "${MP_USER}:${MP_PASS}" "${MP_REST}/connectors/${oid}" 2>/dev/null || echo "000")
+            echo "    DELETE connector ${oid} -> HTTP ${code}"
+        done
+    else
+        echo "==> No existing SAP connectors found to refresh"
+    fi
+else
+    echo "==> midPoint not reachable at ${MP_REST} - skipping connector cache refresh (built fresh on start)"
+fi
+
 echo "==> Restarting ${SERVICE}"
 docker compose -f "${COMPOSE_FILE}" restart "${SERVICE}"
 

@@ -139,7 +139,7 @@ midPoint GUI/REST. See `docker/README.md` for the full workflow; the essentials:
 
 ```bash
 docker compose -f docker/docker-compose.yml up -d   # start midPoint + DB
-docker/deploy-connector.sh                          # mvn package + docker cp bundle/JCo + restart
+docker/deploy-connector.sh                          # mvn package + docker cp bundle/JCo + refresh connectors + restart
 ```
 
 - Versions and the GUI host port are pinned in `docker/.env` (`MP_VER`, `PG_VER`, `MP_PORT`).
@@ -152,6 +152,12 @@ docker/deploy-connector.sh                          # mvn package + docker cp bu
   key becomes a `<cfg:KEY>` property (single source of truth for connection + table settings;
   `r3name`→`systemId`, `password`→encrypted `clearValue`, `;`-separated values become repeated
   elements). `SapResourceLiveTest` then drives this rig over REST.
+- **Before the restart** the deploy DELETEs the bundle's SAP `ConnectorType` objects via REST. midPoint
+  builds a connector's configuration schema once per connector key (bundle + **version** + class) and
+  does not rebuild it on restart while the version is unchanged (a `-SNAPSHOT`), so without this a config
+  change in a rebuilt bundle would stay invisible. On restart midPoint rediscovers the connectors and
+  regenerates their schema from the new JAR; the template's filter-based `connectorRef` re-resolves to
+  the rediscovered object. Best-effort (skipped if midPoint is down).
 
 ## Platform notes
 
