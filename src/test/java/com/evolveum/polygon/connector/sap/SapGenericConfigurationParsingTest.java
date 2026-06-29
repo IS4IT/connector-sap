@@ -84,7 +84,9 @@ public class SapGenericConfigurationParsingTest {
         for (String umGetter : new String[]{"getUseTransaction", "getTableParameterNames",
                 "getChangePasswordAtNextLogon", "getAlsoReadLoginInfo", "getReadOnlyParams",
                 "getHideIndirectActivitygroups", "getBaseAccountQuery", "getUseNativeClassNames",
-                "getConsiderGlobalLock", "getPwdChangeErrorIsFatal"}) {
+                "getConsiderGlobalLock", "getPwdChangeErrorIsFatal",
+                // these two were moved to the UM config because only the SAP-UM account/profile paths use them
+                "getUseNativeNames", "getFailWhenTruncating"}) {
             assertThrows(NoSuchMethodException.class,
                     () -> SapGenericConfiguration.class.getMethod(umGetter),
                     umGetter + " must NOT be exposed by the generic (read-only) configuration");

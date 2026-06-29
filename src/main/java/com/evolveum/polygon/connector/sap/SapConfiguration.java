@@ -26,8 +26,9 @@ import java.util.Arrays;
 /**
  * Configuration for the SAP user-management ("SAP-UM") connector {@link SapConnector}: the shared connection
  * and table/function-module read settings come from {@link AbstractSapConfiguration}; this class adds the
- * account ({@code BAPI_USER_*}) specific knobs. Those knobs use the connector-specific {@code order} band
- * (100-199, see {@link AbstractSapConfiguration}), so in the GUI they appear after the connection settings
+ * account ({@code BAPI_USER_*}) specific knobs (including {@code useNativeNames} and {@code failWhenTruncating},
+ * which only the account/profile paths consult). Those knobs use the connector-specific {@code order} band
+ * (300-399, see {@link AbstractSapConfiguration}), so in the GUI they appear after the connection settings
  * and before the shared table/function-module read "helpers". Resources reference properties by name, so the
  * ordering is purely cosmetic and existing SapConnector resources keep working unchanged.
  */
@@ -110,6 +111,20 @@ public class SapConfiguration extends AbstractSapConfiguration {
      */
     private boolean considerGlobalLock = false;
 
+    /**
+     * Use native SAP attribute names (e.g. ri:USERNAME) for the account/profile UID and NAME instead of the
+     * framework's icfs:UID / icfs:NAME. Only the SAP-UM account and profile object classes honour this flag,
+     * which is why it lives on the UM configuration rather than the shared base.
+     */
+    private Boolean useNativeNames = false;
+
+    /**
+     * Throw an exception when an attribute value would be truncated to fit its SAP field length (account
+     * attributes / password on write). If false, the connector logs the truncation and proceeds. Only the
+     * SAP-UM account write paths consult this flag.
+     */
+    private Boolean failWhenTruncating = true;
+
     @Override
     public void validate() {
         super.validate();
@@ -161,7 +176,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         return Boolean.TRUE.equals(useNativeClassNames) ? "USER" : ObjectClass.ACCOUNT_NAME;
     }
 
-    @ConfigurationProperty(order = 110, displayMessageKey = "sap.config.useTransaction",
+    @ConfigurationProperty(order = 330, displayMessageKey = "sap.config.useTransaction",
             helpMessageKey = "sap.config.useTransaction.help")
     public Boolean getUseTransaction() {
         return useTransaction;
@@ -171,7 +186,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.useTransaction = useTransaction;
     }
 
-    @ConfigurationProperty(order = 101, displayMessageKey = "sap.config.tableParameterNames",
+    @ConfigurationProperty(order = 310, displayMessageKey = "sap.config.tableParameterNames",
             helpMessageKey = "sap.config.tableParameterNames.help")
     public String[] getTableParameterNames() {
         return tableParameterNames;
@@ -181,7 +196,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.tableParameterNames = tableParameterNames;
     }
 
-    @ConfigurationProperty(order = 111, displayMessageKey = "sap.config.changePasswordAtNextLogon",
+    @ConfigurationProperty(order = 335, displayMessageKey = "sap.config.changePasswordAtNextLogon",
             helpMessageKey = "sap.config.changePasswordAtNextLogon.help")
     public Boolean getChangePasswordAtNextLogon() {
         return changePasswordAtNextLogon;
@@ -191,7 +206,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.changePasswordAtNextLogon = changePasswordAtNextLogon;
     }
 
-    @ConfigurationProperty(order = 112, displayMessageKey = "sap.config.alsoReadLoginInfo",
+    @ConfigurationProperty(order = 360, displayMessageKey = "sap.config.alsoReadLoginInfo",
             helpMessageKey = "sap.config.alsoReadLoginInfo.help")
     public Boolean getAlsoReadLoginInfo() {
         return alsoReadLoginInfo;
@@ -201,7 +216,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.alsoReadLoginInfo = alsoReadLoginInfo;
     }
 
-    @ConfigurationProperty(order = 100, displayMessageKey = "sap.config.useNativeClassNames",
+    @ConfigurationProperty(order = 300, displayMessageKey = "sap.config.useNativeClassNames",
             helpMessageKey = "sap.config.useNativeClassNames.help")
     public Boolean getUseNativeClassNames() {
         return useNativeClassNames;
@@ -211,7 +226,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.useNativeClassNames = useNativeClassNames;
     }
 
-    @ConfigurationProperty(order = 102, displayMessageKey = "sap.config.read.only.params",
+    @ConfigurationProperty(order = 315, displayMessageKey = "sap.config.read.only.params",
             helpMessageKey = "sap.config.read.only.params.help")
     public String[] getReadOnlyParams() {
         return readOnlyParams;
@@ -221,7 +236,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.readOnlyParams = readOnlyParams;
     }
 
-    @ConfigurationProperty(order = 114, displayMessageKey = "sap.config.hideIndirectActivitygroups",
+    @ConfigurationProperty(order = 370, displayMessageKey = "sap.config.hideIndirectActivitygroups",
             helpMessageKey = "sap.config.hideIndirectActivitygroups.help")
     public Boolean getHideIndirectActivitygroups() {
         return hideIndirectActivitygroups;
@@ -231,7 +246,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.hideIndirectActivitygroups = hideIndirectActivitygroups;
     }
 
-    @ConfigurationProperty(order = 116, displayMessageKey = "sap.config.pwdChangeErrorIsFatal",
+    @ConfigurationProperty(order = 340, displayMessageKey = "sap.config.pwdChangeErrorIsFatal",
             helpMessageKey = "sap.config.pwdChangeErrorIsFatal.help")
     public Boolean getPwdChangeErrorIsFatal() {
         return pwdChangeErrorIsFatal;
@@ -241,7 +256,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.pwdChangeErrorIsFatal = pwdChangeErrorIsFatal;
     }
 
-    @ConfigurationProperty(order = 115, displayMessageKey = "sap.config.mergeAgrNameWithExistingAcitivitygroupsValue",
+    @ConfigurationProperty(order = 350, displayMessageKey = "sap.config.mergeAgrNameWithExistingAcitivitygroupsValue",
             helpMessageKey = "sap.config.mergeAgrNameWithExistingAcitivitygroupsValue.help")
     public Boolean getMergeAgrNameWithExistingAcitivitygroupsValue() {
         return mergeAgrNameWithExistingAcitivitygroupsValue;
@@ -251,7 +266,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.mergeAgrNameWithExistingAcitivitygroupsValue = mergeAgrNameWithExistingAcitivitygroupsValue;
     }
 
-    @ConfigurationProperty(order = 117, displayMessageKey = "sap.config.baseAccountQuery",
+    @ConfigurationProperty(order = 375, displayMessageKey = "sap.config.baseAccountQuery",
             helpMessageKey = "sap.config.baseAccountQuery.help")
     public String getBaseAccountQuery() {
         return baseAccountQuery;
@@ -261,7 +276,7 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.baseAccountQuery = baseAccountQuery;
     }
 
-    @ConfigurationProperty(order = 113, displayMessageKey = "sap.config.considerGlobalLock",
+    @ConfigurationProperty(order = 365, displayMessageKey = "sap.config.considerGlobalLock",
             helpMessageKey = "sap.config.considerGlobalLock.help")
     public boolean getConsiderGlobalLock() {
         return this.considerGlobalLock;
@@ -271,6 +286,26 @@ public class SapConfiguration extends AbstractSapConfiguration {
         this.considerGlobalLock = considerGlobalLock;
     }
 
+    @ConfigurationProperty(order = 305, displayMessageKey = "sap.config.useNativeNames",
+            helpMessageKey = "sap.config.useNativeNames.help")
+    public Boolean getUseNativeNames() {
+        return useNativeNames;
+    }
+
+    public void setUseNativeNames(Boolean useNativeNames) {
+        this.useNativeNames = useNativeNames;
+    }
+
+    @ConfigurationProperty(order = 345, displayMessageKey = "sap.config.failWhenTruncating",
+            helpMessageKey = "sap.config.failWhenTruncating.help")
+    public Boolean getFailWhenTruncating() {
+        return failWhenTruncating;
+    }
+
+    public void setFailWhenTruncating(Boolean failWhenTruncating) {
+        this.failWhenTruncating = failWhenTruncating;
+    }
+
     @Override
     public String toString() {
         return getClass().getSimpleName() + "{" + baseFieldsToString() +
@@ -278,6 +313,8 @@ public class SapConfiguration extends AbstractSapConfiguration {
                 ", changePasswordAtNextLogon=" + changePasswordAtNextLogon +
                 ", alsoReadLoginInfo=" + alsoReadLoginInfo +
                 ", useNativeClassNames=" + useNativeClassNames +
+                ", useNativeNames=" + useNativeNames +
+                ", failWhenTruncating=" + failWhenTruncating +
                 ", tableParameterNames=" + Arrays.toString(tableParameterNames) +
                 ", readOnlyParams=" + Arrays.toString(readOnlyParams) +
                 ", hideIndirectActivitygroups=" + hideIndirectActivitygroups +
