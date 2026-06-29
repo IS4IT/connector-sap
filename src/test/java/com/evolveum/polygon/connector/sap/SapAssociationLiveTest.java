@@ -65,6 +65,8 @@ public class SapAssociationLiveTest {
     private static final String TEST_PASSWORD = "InitPw01!";
 
     private static Properties props;
+    /** Set in {@link #loadProps()}: true only when test.properties is present AND SAP is reachable. */
+    private static boolean sapReachable;
 
     @BeforeAll
     static void loadProps() throws Exception {
@@ -75,6 +77,9 @@ public class SapAssociationLiveTest {
             props = new Properties();
             props.load(in);
         }
+        // test.properties being present only means we know HOW to reach SAP, not that SAP is up. Probe it
+        // once so an unreachable SAP skips the tests instead of failing every connection below.
+        sapReachable = SapLiveTestSupport.sapReachable(buildConfig());
     }
 
     /**
@@ -84,7 +89,7 @@ public class SapAssociationLiveTest {
      */
     @Test
     public void writeRoundTripOnUser() {
-        assumeTrue(props != null, CONFIG_FILE + " not found - skipping write live test");
+        assumeTrue(props != null && sapReachable, "live SAP system not available - skipping write live test");
 
         SapConnector connector = new SapConnector();
         Uid uid = null;
@@ -129,7 +134,7 @@ public class SapAssociationLiveTest {
      */
     @Test
     public void withClauseMetadataRoundTrip() {
-        assumeTrue(props != null, CONFIG_FILE + " not found - skipping with-clause live test");
+        assumeTrue(props != null && sapReachable, "live SAP system not available - skipping with-clause live test");
 
         SapConnector connector = new SapConnector();
         Uid uid = null;
@@ -174,7 +179,7 @@ public class SapAssociationLiveTest {
      */
     @Test
     public void collisionRejectionAtValidate() {
-        assumeTrue(props != null, CONFIG_FILE + " not found - skipping collision live test");
+        assumeTrue(props != null && sapReachable, "live SAP system not available - skipping collision live test");
 
         SapConfiguration cfg = buildConfig(
                 "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTIVITYGROUPS");

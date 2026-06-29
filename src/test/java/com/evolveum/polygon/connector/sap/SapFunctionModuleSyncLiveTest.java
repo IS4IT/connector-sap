@@ -50,6 +50,8 @@ public class SapFunctionModuleSyncLiveTest {
     private static final String CONFIG_FILE = "test.properties";
 
     private static Properties props;
+    /** Set in {@link #loadProps()}: true only when test.properties is present AND SAP is reachable. */
+    private static boolean sapReachable;
 
     @BeforeAll
     static void loadProps() throws Exception {
@@ -60,11 +62,14 @@ public class SapFunctionModuleSyncLiveTest {
             props = new Properties();
             props.load(in);
         }
+        // test.properties being present only means we know HOW to reach SAP, not that SAP is up. Probe it
+        // once so an unreachable SAP skips the tests instead of failing every connection below.
+        sapReachable = SapLiveTestSupport.sapReachable(buildConfiguration(props));
     }
 
     @Test
     public void getLatestSyncTokenAndSyncEmitDeltasForFunctionModuleBackedClass() {
-        assumeTrue(props != null, CONFIG_FILE + " not found - skipping sync live test");
+        assumeTrue(props != null && sapReachable, "live SAP system not available - skipping");
 
         SapConfiguration cfg = buildConfiguration(props);
         SapConnector connector = new SapConnector();
