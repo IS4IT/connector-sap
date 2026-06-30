@@ -76,6 +76,11 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
             /*"SUSR_BAPI_USER_LOCK", "BAPI_USER_CREATE" */ /*DO NOT USE !*/
     };
 
+    // BAPIs only invoked when useTransaction=true (commit/rollback around create/update/delete).
+    // Skipped from the test() probe when transactions are off (see skipFunctionForCurrentConfig).
+    private static final Set<String> TRANSACTION_FUNCTION_LIST =
+            Set.of("BAPI_TRANSACTION_COMMIT", "BAPI_TRANSACTION_ROLLBACK");
+
     // SAP roles, groups, profiles
     private static final String AGR_NAME = "AGR_NAME";
     public static final String ACTIVITYGROUPS = "ACTIVITYGROUPS";
@@ -156,7 +161,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
      * and makes new conditional skips easy to add.
      */
     private boolean skipFunctionForCurrentConfig(String function) {
-        if (!configuration.getUseTransaction() && function.contains("_TRANSACTION_")) {
+        if (!configuration.getUseTransaction() && TRANSACTION_FUNCTION_LIST.contains(function)) {
             return true;
         }
         if (!configuration.getAlsoReadLoginInfo() && "SUSR_GET_ADMIN_USER_LOGIN_INFO".equals(function)) {
@@ -168,9 +173,10 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
     @Override
     protected void probeConnectorSpecificFunctions(List<String> notFoundFunctions) throws JCoException {
         // Hardcoded list of BAPIs the connector always (potentially) needs. Conditional
-        // skips: _TRANSACTION_ when useTransaction=false, and SUSR_GET_ADMIN_USER_LOGIN_INFO
-        // when alsoReadLoginInfo=false. Everything else stays in the probe because midPoint
-        // can reach any of these code paths during create/update/delete/password.
+        // skips: the TRANSACTION_FUNCTION_LIST BAPIs when useTransaction=false, and
+        // SUSR_GET_ADMIN_USER_LOGIN_INFO when alsoReadLoginInfo=false. Everything else stays
+        // in the probe because midPoint can reach any of these code paths during
+        // create/update/delete/password.
         for (String function : BAPI_FUNCTION_LIST) {
             if (skipFunctionForCurrentConfig(function)) {
                 continue;
