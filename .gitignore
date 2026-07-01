@@ -30,3 +30,4 @@ dev_jco*.log
 dev_rfc*.log
 *.trc
 *.jcoDestination
+.claude

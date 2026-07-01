@@ -84,40 +84,50 @@ else
     echo "WARN: ${JCO_DIR}/libsapjco3.so (Linux native lib) not found - SAP connectivity will fail until provided" >&2
 fi
 
-# --- Resource template: merge test.properties into the template, stage for import ----
-# midPoint imports objects placed in $MIDPOINT_HOME/post-initial-objects at startup, so the
-# restart below makes the rendered template available. Every key in test.properties becomes a
-# <cfg:KEY> connector configuration property (single source of truth, not duplicated in XML):
-#   - keys starting with "test." are test-harness only and skipped
+# --- Resource templates: merge each properties file into its template, stage for import ----
+# midPoint imports objects placed in $MIDPOINT_HOME/post-initial-objects at startup, so the restart
+# below makes the rendered templates available. Every key in the properties file becomes a <cfg:KEY>
+# connector configuration property (single source of truth, not duplicated in XML):
+#   - keys starting with "test." or "midpoint." are harness/rig-only and skipped
 #   - r3name maps to the connector's "systemId" property
 #   - password is emitted as a clearValue (midPoint encrypts it on import)
 #   - a value containing ';' is multi-valued and becomes repeated <cfg:KEY> elements
 # Generated properties replace same-named defaults in the template; extra ones are appended.
-TEMPLATE="${SCRIPT_DIR}/connector-template.xml"
-PROPS="${PROJECT_DIR}/src/test/resources/test.properties"
+# The SAP-UM and SAP-HCM resources use SEPARATE properties files, so the two connectors can point at
+# different SAP systems. The HCM file is optional: if it is absent, only the SAP-UM resource is staged.
+PROPS="${PROJECT_DIR}/src/test/resources/test.properties"       # also read below for the midpoint.* REST creds
+PROPS_HCM="${PROJECT_DIR}/src/test/resources/test_hcm.properties"
 TARGET_POST_INITIAL=/opt/midpoint/var/post-initial-objects
-POST_INITIAL_FILE=sap-connector-template.xml
-CONFIG_TOKEN='@SAP_CONFIG_PROPERTIES@'   # marker in the template where generated props go
+CONFIG_TOKEN='@SAP_CONFIG_PROPERTIES@'   # marker in a template where generated props go
 
 trim() { local s=$1; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"; printf '%s' "$s"; }
 xml_escape() { local s=$1; s=${s//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; printf '%s' "$s"; }
 
-if [[ ! -f "${TEMPLATE}" ]]; then
-    echo "WARN: ${TEMPLATE} missing - skipping resource template deployment" >&2
-elif [[ ! -f "${PROPS}" ]]; then
-    echo "WARN: ${PROPS} missing - cannot render the resource template, skipping it" >&2
-else
-    declare -a gen_lines=() del_args=()
-    declare -A have=()
+# render_resource <template> <props-file> <post-initial-file> <label>
+# No-op (with a note) when the template or its properties file is missing, so a rig without HCM
+# credentials still deploys the SAP-UM resource.
+render_resource() {
+    local template=$1 props=$2 out_file=$3 label=$4
+    if [[ ! -f "${template}" ]]; then
+        echo "WARN: ${template} missing - skipping ${label} resource" >&2
+        return 0
+    fi
+    if [[ ! -f "${props}" ]]; then
+        echo "==> ${label}: $(basename "${props}") not present - skipping its resource (optional)"
+        return 0
+    fi
+    local -a gen_lines=() del_args=() segs=()
+    local -A have=()
+    local line key val cfg seg
     while IFS= read -r line || [[ -n "${line}" ]]; do
         line=${line%$'\r'}
-        [[ "${line}" =~ ^[[:space:]]*# ]] && continue   # comment
-        [[ "${line}" != *=* ]] && continue              # not a key=value line
+        [[ "${line}" =~ ^[[:space:]]*# ]] && continue           # comment
+        [[ "${line}" != *=* ]] && continue                      # not a key=value line
         key=$(trim "${line%%=*}")
         val=$(trim "${line#*=}")
-        [[ -z "${key}" || -z "${val}" ]] && continue    # skip empty key/value
-        [[ "${key}" == test.* ]] && continue            # test-harness-only key
-        cfg="${key}"; [[ "${cfg}" == "r3name" ]] && cfg="systemId"   # property-name mapping
+        [[ -z "${key}" || -z "${val}" ]] && continue            # skip empty key/value
+        [[ "${key}" == test.* || "${key}" == midpoint.* ]] && continue   # harness/rig-only keys
+        cfg="${key}"; [[ "${cfg}" == "r3name" ]] && cfg="systemId"        # property-name mapping
         have["${cfg}"]=1
         if [[ "${cfg}" == "password" ]]; then
             del_args+=(-e "/<cfg:password>/,/<\/cfg:password>/d")
@@ -126,44 +136,47 @@ else
             gen_lines+=("            </cfg:password>")
         else
             del_args+=(-e "/<cfg:${cfg}>/d")
-            IFS=';' read -r -a segs <<< "${val}"        # ';' = multi-value delimiter
+            IFS=';' read -r -a segs <<< "${val}"                # ';' = multi-value delimiter
             for seg in "${segs[@]}"; do
                 seg=$(trim "${seg}"); [[ -z "${seg}" ]] && continue
                 gen_lines+=("            <cfg:${cfg}>$(xml_escape "${seg}")</cfg:${cfg}>")
             done
         fi
-    done < "${PROPS}"
+    done < "${props}"
 
     # a usable resource needs at least these (systemId originates from r3name)
-    missing=""
+    local missing="" need
     for need in host systemNumber systemId client user password; do
         [[ -z "${have[${need}]:-}" ]] && missing+=" ${need}"
     done
     missing=${missing/ systemId/ r3name}
-
     if [[ -n "${missing}" ]]; then
-        echo "WARN: test.properties has no value for:${missing} - skipping resource template deployment" >&2
-    else
-        gen=$(printf '%s\n' "${gen_lines[@]}"); gen=${gen%$'\n'}
-        # drop any template default that test.properties overrides, then inject generated props
-        if ((${#del_args[@]})); then
-            rendered=$(sed "${del_args[@]}" "${TEMPLATE}")
-        else
-            rendered=$(cat "${TEMPLATE}")
-        fi
-        rendered=${rendered//${CONFIG_TOKEN}/$gen}
-        if [[ "${rendered}" == *"${CONFIG_TOKEN}"* ]]; then
-            echo "WARN: ${CONFIG_TOKEN} marker not found/replaced in ${TEMPLATE} - check the template" >&2
-        fi
-
-        tmp_render=$(mktemp)
-        printf '%s\n' "${rendered}" > "${tmp_render}"
-        echo "==> Deploying resource template into ${TARGET_POST_INITIAL} (${#have[@]} cfg properties from test.properties)"
-        docker exec "${CONTAINER}" sh -c "mkdir -p '${TARGET_POST_INITIAL}'"
-        docker cp "${tmp_render}" "${CONTAINER}:${TARGET_POST_INITIAL}/${POST_INITIAL_FILE}"
-        rm -f "${tmp_render}"
+        echo "WARN: $(basename "${props}") has no value for:${missing} - skipping ${label} resource" >&2
+        return 0
     fi
-fi
+
+    local gen rendered tmp_render
+    gen=$(printf '%s\n' "${gen_lines[@]}"); gen=${gen%$'\n'}
+    # drop any template default that the properties file overrides, then inject generated props
+    if ((${#del_args[@]})); then
+        rendered=$(sed "${del_args[@]}" "${template}")
+    else
+        rendered=$(cat "${template}")
+    fi
+    rendered=${rendered//${CONFIG_TOKEN}/$gen}
+    if [[ "${rendered}" == *"${CONFIG_TOKEN}"* ]]; then
+        echo "WARN: ${CONFIG_TOKEN} marker not found/replaced in ${template} - check the template" >&2
+    fi
+    tmp_render=$(mktemp)
+    printf '%s\n' "${rendered}" > "${tmp_render}"
+    echo "==> Deploying ${label} resource into ${TARGET_POST_INITIAL} (${#have[@]} cfg properties from $(basename "${props}"))"
+    docker exec "${CONTAINER}" sh -c "mkdir -p '${TARGET_POST_INITIAL}'"
+    docker cp "${tmp_render}" "${CONTAINER}:${TARGET_POST_INITIAL}/${out_file}"
+    rm -f "${tmp_render}"
+}
+
+render_resource "${SCRIPT_DIR}/connector-template.xml"     "${PROPS}"     sap-connector-template.xml     "SAP-UM"
+render_resource "${SCRIPT_DIR}/connector-hcm-template.xml" "${PROPS_HCM}" sap-hcm-connector-template.xml "SAP-HCM"
 
 # --- Force fresh connector schemas (must run BEFORE the restart, while the old server is still up) ---
 # midPoint builds a ConnectorType's configuration schema once per connector key (bundle + version +

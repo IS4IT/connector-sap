@@ -1,0 +1,42 @@
+<!--
+  Copyright (c) 2026 IS4IT
+
+  SAP HCM connector resource for the Docker test rig (SapHCMConnector).
+
+  Like connector-template.xml, docker/deploy-connector.sh merges the CONNECTION settings from
+  src/test/resources/test.properties into the @SAP_CONFIG_PROPERTIES@ marker below (so credentials
+  are never duplicated here). For the HCM resource the script injects only connection-relevant keys -
+  the SAP-UM-only properties (and the SAP-UM tables/functionModules) are skipped, because the HCM
+  connector's configuration schema doesn't declare them.
+
+  The HCM-specific configuration (the P/S/C/O read+trigger function modules) is hardcoded here. The
+  export tables and their fields are discovered from each READ FM's TABLES parameters at schema time;
+  IT0105 subtypes default to T591A discovery (tableReadFunction defaults to RFC_READ_TABLE), so nothing
+  else needs configuring. Set <cfg:infotype105Subtypes> to run over the BAPIs alone instead.
+-->
+<resource xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:icfs="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/resource-schema-3" xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3" xmlns:q="http://prism.evolveum.com/xml/ns/public/query-3" xmlns:ri="http://midpoint.evolveum.com/xml/ns/public/resource/instance-3" xmlns:t="http://prism.evolveum.com/xml/ns/public/types-3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" oid="a1c0ffee-11c3-4a11-9e05-5a9c0ffee105">
+    <name>SAP-HCM-J11</name>
+    <lifecycleState>proposed</lifecycleState>
+    <connectorRef type="c:ConnectorType">
+        <filter>
+            <q:text>connectorType = 'com.evolveum.polygon.connector.sap.SapHCMConnector' and available = true</q:text>
+        </filter>
+    </connectorRef>
+    <connectorConfiguration xmlns:icfc="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/connector-schema-3">
+        <icfc:configurationProperties xmlns:cfg="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/bundle/com.evolveum.polygon.connector-sap/com.evolveum.polygon.connector.sap.SapHCMConnector">
+            <cfg:trace>1</cfg:trace>
+            <cfg:traceLevel>6</cfg:traceLevel>
+            <cfg:tracePath>/opt/midpoint/var/log/</cfg:tracePath>
+            <cfg:testBapiFunctionPermission>true</cfg:testBapiFunctionPermission>
+            <cfg:tableReadFunction>RFC_READ_TABLE</cfg:tableReadFunction>
+            <cfg:functionModules>Z_IDM_READ_P as P keys PERNR,OBJID trigger Z_IDM_TRIGGER_P</cfg:functionModules>
+            <cfg:functionModules>Z_IDM_READ_S as S keys OBJID trigger Z_IDM_TRIGGER_S</cfg:functionModules>
+            <cfg:functionModules>Z_IDM_READ_C as C keys OBJID trigger Z_IDM_TRIGGER_C</cfg:functionModules>
+            <cfg:functionModules>Z_IDM_READ_O as O keys OBJID trigger Z_IDM_TRIGGER_O</cfg:functionModules>
+@SAP_CONFIG_PROPERTIES@
+        </icfc:configurationProperties>
+    </connectorConfiguration>
+    <!-- No <schema>/<generationConstraints>: let midPoint generate the full schema so every
+         object class (P/S/C/O, with PA0105.<SUBTY>.<FIELD> writable on P) shows up. -->
+    <capabilities/>
+</resource>
