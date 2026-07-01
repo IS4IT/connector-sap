@@ -4,11 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A ConnId (Tirasa Identity Connector Framework) connector that lets **midPoint** (and any
+A ConnId (Tirasa Identity Connector Framework) connector bundle that lets **midPoint** (and any
 IGA built on ConnId) provision and read **SAP ERP** users, roles, profiles, groups and arbitrary
-SAP tables. It talks to SAP over **SAP JCo** (the Java Connector) using BAPI/RFC function modules —
-there is no direct DB access. Built on Evolveum's `connector-parent`; the published artifact is a
-connector *bundle* JAR consumed by midPoint at runtime.
+SAP tables, plus read **SAP HCM/HR** objects (persons, positions, org units, jobs) and write Infotype
+105 (communication) on persons. It talks to SAP over **SAP JCo** (the Java Connector) using BAPI/RFC
+function modules — there is no direct DB access. Built on Evolveum's `connector-parent`; the published
+artifact is a connector *bundle* JAR consumed by midPoint at runtime.
 
 Upstream docs: https://docs.evolveum.com/connectors/connectors/com.evolveum.polygon.connector.sap.SapConnector/
 
@@ -44,7 +45,7 @@ mvn test -Dtest=SapTableParsingTest#methodName   # one test method
 
 ## Architecture
 
-The bundle ships **two** ConnId connectors that share a common base (the `connector-ldap` pattern):
+The bundle ships **three** ConnId connectors that share a common base (the `connector-ldap` pattern):
 
 - **`AbstractSapConnector<C extends AbstractSapConfiguration>`** — the shared base, *not* itself a
   `@ConnectorClass`. Implements `PoolableConnector, TestOp, SchemaOp, SearchOp<SapFilter>, SyncOp,
@@ -53,10 +54,13 @@ The bundle ships **two** ConnId connectors that share a common base (the `connec
   and all JCo marshalling. It deliberately does **not** implement `CreateOp/UpdateOp/DeleteOp`. It
   exposes **protected hooks** (`addConnectorSpecificObjectClasses`, `executeConnectorSpecificQuery`,
   `syncConnectorSpecific`, `connectorSpecificLatestSyncToken`, `probeConnectorSpecificFunctions`,
-  `afterTestProbe`, `mapConnectorSpecificError`, `initConnectorSpecific`) that subclasses override to
-  add their own object classes/behaviour. Dispatch (`executeQuery`/`sync`/`getLatestSyncToken`/`test`/
-  `schema`/`parseReturnMessages`) is **hook-first**, so a subclass's classes win over table/FM aliases.
-  `schema()` uses `new SchemaBuilder(getClass())` so each concrete connector reports its own SPI ops.
+  `afterTestProbe`, `mapConnectorSpecificError`, `initConnectorSpecific`, plus the FM-read hooks
+  `mapFunctionModuleTableName` and `planFunctionModuleTable`) that subclasses override to add their own
+  object classes/behaviour. It also provides shared write helpers (`transactionCommit`/
+  `transactionRollback`, `executeFunction`, `parseReturnMessages`, `readTableData`). Dispatch
+  (`executeQuery`/`sync`/`getLatestSyncToken`/`test`/`schema`/`parseReturnMessages`) is **hook-first**,
+  so a subclass's classes win over table/FM aliases. `schema()` uses `new SchemaBuilder(getClass())` so
+  each concrete connector reports its own SPI ops.
 - **`SapConnector`** (`@ConnectorClass`, FQN unchanged) — the SAP user-management ("SAP-UM") connector:
   `extends AbstractSapConnector<SapConfiguration> implements CreateOp, DeleteOp, UpdateOp`. Adds the
   Account/`PROFILE` object classes and all `BAPI_USER_*` account create/update/delete/sync/password/
@@ -64,17 +68,24 @@ The bundle ships **two** ConnId connectors that share a common base (the `connec
 - **`SapGenericConnector`** (`@ConnectorClass`) — a **read-only** connector:
   `extends AbstractSapConnector<SapGenericConfiguration>` with no write SPI and *no* hook overrides, so
   it exposes only the table-/function-module-backed object classes and needs none of the `BAPI_USER_*`
-  function modules. (A future `SapHCMConnector` for HCM read + Infotype 105 write would extend the same
-  base and re-add the write ops.)
+  function modules.
+- **`SapHCMConnector`** (`@ConnectorClass`) — the SAP **HCM/HR** connector:
+  `extends AbstractSapConnector<SapHCMConfiguration> implements UpdateDeltaOp`. Reads SAP HCM native
+  object types (`P` person, `S` position, `O` org unit, `C` job, …) entirely through the shared
+  function-module read path (e.g. `Z_IDM_READ_P as P keys PERNR`), and adds **write limited to Infotype
+  105 (communication / IT0105) on the `P` object class** via the `BAPI_EMPLCOMM_*` family. It is
+  **convention-driven** (see "SAP HCM specifics" below): no per-subtype/per-field write config.
 
 **Configuration mirrors the connector hierarchy.** **`AbstractSapConfiguration`** holds the shared
 `@ConfigurationProperty` knobs (connection + table/FM read) and, in `validate()`, parses the
 string-array config into the lookup maps; `validate()` re-runs the `parse*` methods idempotently (they
 `clear()` first). **`SapConfiguration`** extends it with the SAP-UM-only params (and overrides
 `getAccountClassName()` to honour `useNativeClassNames`); **`SapGenericConfiguration`** extends it and
-adds nothing. ConnId picks up inherited `@ConfigurationProperty` getters, so each connector's config
-schema = base props (+ its own). Property `order` ints are preserved across the split, so existing
-`SapConnector` resources are unaffected.
+adds nothing; **`SapHCMConfiguration`** extends it adding `infotype105Subtypes` (optional explicit IT0105
+subtype list) and `useTransaction` (its `validate()` only requires `RFC_READ_TABLE` mode when
+`infotype105Subtypes` is unset, i.e. when T591A discovery is needed). ConnId picks up inherited
+`@ConfigurationProperty` getters, so each connector's config schema = base props (+ its own). Property
+`order` ints are preserved across the split, so existing `SapConnector` resources are unaffected.
 
 **JCo connection.** `CustomDestinationDataProvider` is registered once with the JCo `Environment`;
 `AbstractSapConfiguration.getDestinationProperties()` produces the JCo destination properties (direct or
@@ -106,8 +117,10 @@ documented in detail in the Javadoc on the corresponding fields in `AbstractSapC
 `tableParameterNames` which is SAP-UM-only and lives on `SapConfiguration`). When changing parsing,
 that Javadoc is the spec and the `*ParsingTest` classes are the guard:
 
-- **`tables`** — defines table object classes. Two modes, selected by **`tableReadFunction`**:
-  - `RFC_GET_TABLE_ENTRIES` (default, legacy): positional `TABLE as ALIAS=COL:len:KEY|IGNORE,...`;
+- **`tables`** — defines table object classes. Two modes, selected by **`tableReadFunction`** (whose
+  default is **`RFC_GET_TABLE_ENTRIES`** for `SapConnector`/SAP-UM but **`RFC_READ_TABLE`** for
+  `SapGenericConnector` and `SapHCMConnector`, set in their config constructors):
+  - `RFC_GET_TABLE_ENTRIES` (legacy): positional `TABLE as ALIAS=COL:len:KEY|IGNORE,...`;
     column lengths are mandatory.
   - `RFC_READ_TABLE` / `BBP_RFC_READ_TABLE` / a custom Z-FM with the same interface: self-describing.
     Lengths come from SAP DDIC, keys default to the DDIC primary key (MANDT excluded), `:len` is
@@ -118,8 +131,12 @@ that Javadoc is the spec and the `*ParsingTest` classes are the guard:
   `XML` or `TSV` form. Joined to the root via `MATCH` columns or a `WHERE` referencing
   `<rootAlias>.<field>`.
 - **`functionModules`** — `<READ_FM> as <ALIAS> keys <keySpec>,... [trigger <TRIGGER_FM>]`. Output
-  table fields become multi-valued attributes named `<tableName>.<fieldName>`; the trigger FM drives
-  `sync()`.
+  table fields become multi-valued attributes named `<logicalTable>.<fieldName>`; the trigger FM drives
+  `sync()`. The `<logicalTable>` comes from the `mapFunctionModuleTableName` hook (identity by default;
+  the HCM connector strips a `<prefix>_`), and the per-table read/write shape from the
+  `planFunctionModuleTable` hook (flat & read-only by default; the HCM connector pivots `PA0105` — see
+  below). The shared row-grouping for a table lives in `AbstractSapConnector.collectTableAttributes`
+  (unit-tested in `SapHCMTranslationTest`).
 - **`associations`** — native ConnId 1.6 `ConnectorObjectReference` associations:
   `<srcClass>.<srcField> -> <tgtClass>.<tgtField> as <NAME> [with <fields>...]`.
   Empty (default) keeps the legacy behaviour where roles/profiles/groups are only multi-valued
@@ -130,7 +147,49 @@ that Javadoc is the spec and the `*ParsingTest` classes are the guard:
 
 **Supporting classes:** `SapFilter` + `SapBasicFilterTranslator` / `SapAccountFilterTranslator`
 (filter translation), `Table` / `Item` / `TableColumnDefinition` / `ReadTableStructure` /
-`SubTableMetadata` / `AssociationSpec` (parsed metadata + row marshalling).
+`SubTableMetadata` / `AssociationSpec` / `FmTablePlan` (parsed metadata + row marshalling).
+
+### SAP HCM specifics (`SapHCMConnector`)
+
+The HCM connector is **convention-driven** — there is no per-subtype/per-field write config:
+
+- **Object class `P` is the person type, by definition.** The `functionModules` alias declared `as P`
+  (e.g. `Z_IDM_READ_P as P keys PERNR,OBJID trigger Z_IDM_TRIGGER_P`) is the one made writable for IT0105.
+  `P`'s `Uid` = PERNR. Use `keys PERNR,OBJID` because `Z_IDM_READ_P` also returns an OM relations table
+  (`E_PA1001`) keyed by `OBJID`, not `PERNR`; for a person `OBJID == PERNR`, so grouping stays coherent.
+  `S`/`O`/`C`/… are ordinary read-only FM classes (keyed by `OBJID`).
+- **Table-name prefix convention.** FM export tables are named after the infotype's backing DB table
+  (`PA0105`, `HRP1001`) and may carry a leading `<prefix>_` (e.g. `E_PA0105`).
+  `mapFunctionModuleTableName` strips it (everything after the last `_`; HCM infotype tables never
+  contain `_`), so attributes read `PA0105.<…>` regardless of the FM's export-table naming.
+- **PA0105 pivot + payload/metadata split.** `planFunctionModuleTable` pivots `PA0105` on the `P` class
+  by `SUBTY`, so attributes are `PA0105.<SUBTY>.<PAYLOAD_FIELD>` (e.g. `PA0105.0010.USRID_LONG`,
+  `PA0105.0001.USRID`). Record key/validity **metadata** (`HIDDEN_METADATA_FIELDS` =
+  `MANDT, PERNR, OBJID, SUBTY, OBJPS, SPRPS, BEGDA, ENDDA, SEQNR`) is hidden from the schema (still read
+  by the connector); each value instead carries its own validity as an `<item>` **envelope**
+  (`<item><USRID>…</USRID><BEGDA>…</BEGDA><ENDDA>…</ENDDA></item>`, the ACTIVITYGROUPS FROM_DAT/TO_DAT
+  pattern), so time-sliced records stay coherent through midPoint's set semantics. Hiding + enveloping are
+  generic `FmTablePlan` options applied to **every** HCM infotype table (flat ones like `PA0001` too);
+  only `USRID`/`USRID_LONG` on `PA0105` are writable, the midPoint mapping picking which (both map to the
+  BAPI's `COMMUNICATIONID`). **Never use `:` in attribute names** — midPoint maps each to an `ri:` XML
+  NCName, which allows `.` but forbids `:`.
+- **Subtype source.** The pivot's subtype set comes from the optional **`infotype105Subtypes`** config if
+  set (then HCM runs over the BAPIs alone — no `RFC_READ_TABLE`); otherwise it is read from SAP
+  customizing **`T591A`** (`INFTY='0105'`) at schema time via the shared `readTableData()` — which is why
+  `SapHCMConfiguration.validate()` requires `RFC_READ_TABLE` mode only in that fallback case. A T591A read
+  failure degrades to "no writable IT0105 attributes" (logged) rather than failing `init()`.
+- **IT0105 write (`UpdateDeltaOp`).** Each delta value on `PA0105.<SUBTY>.{USRID,USRID_LONG}` is a full
+  record — an `<item>` envelope (value + `BEGDA`/`ENDDA`) or a plain value with default validity
+  (`BEGDA=today`, `ENDDA=99991231`). `SapHCMConnector.parseValue` handles both. The connector maps delta
+  **direction** to a `BAPI_EMPLCOMM_*` call and lets SAP enforce the subtype's time constraint:
+  add/replace → `BAPI_EMPLCOMM_CREATESUCCESSOR` (SAP auto-delimits the prior record for TC2); remove →
+  `BAPI_EMPLCOMM_GETLIST` to find the open record, then `BAPI_EMPLCOMM_DELIMIT` (or `BAPI_EMPLCOMM_DELETE`
+  for a same-day / future-dated record; delimit defaults to today-1). Writes are wrapped in
+  `BAPI_EMPLOYEET_ENQUEUE`/`DEQUEUE` and (when `useTransaction`) `JCoContext` +
+  `BAPI_TRANSACTION_COMMIT`/`ROLLBACK`. These BAPIs return a `RETURN` **structure** (not table), so the
+  connector checks it directly rather than via `parseReturnMessages`. Note: midPoint's REST modify cannot
+  express a dotted attribute path, so IT0105 writes are driven from mappings/GUI; the direct-connector
+  path is covered by `SapHCMWriteLiveTest`.
 
 ## Docker test rig (`docker/`)
 

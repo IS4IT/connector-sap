@@ -1,0 +1,46 @@
+# Example connection settings for the SAP HCM connector (SapHCMConnector) in the docker test rig.
+#
+# Copy this file to "test_hcm.properties" in the same directory (src/test/resources) and fill in your
+# values. "test_hcm.properties" is git-ignored on purpose - it holds credentials and must NOT be
+# committed. It is SEPARATE from test.properties so the SAP-UM and SAP-HCM connectors can point at
+# different SAP systems. When this file is absent, docker/deploy-connector.sh stages only the SAP-UM
+# resource and skips the HCM one.
+#
+# Only CONNECTION settings belong here. The HCM-specific configuration (the P/S/C/O read+trigger
+# function modules) is defaulted in docker/connector-hcm-template.xml; the export tables and their
+# fields are discovered from each READ FM at schema time, so they are never configured. IT0105 subtypes
+# default to T591A discovery (tableReadFunction defaults to RFC_READ_TABLE).
+
+# --- connection ---
+host=hcm.example.com
+systemNumber=00
+# r3name maps to the connector's systemId
+r3name=HCM
+client=100
+user=MIDPOINT
+password=CHANGE_ME
+lang=EN
+
+# message-server / load balancing (optional, instead of host/systemNumber)
+#loadBalancing=true
+#logonGroup=PUBLIC
+#port=3600
+
+# SNC / certificate based logon (optional, avoids the plaintext password above)
+#sncMode=1
+#sncMyName=p:CN=MIDPOINT, O=EXAMPLE, C=DE
+#sncPartnerName=p:CN=HCM, O=EXAMPLE, C=DE
+#sncLibrary=/usr/sap/sapcryptolib/libsapcrypto.so
+#sncQoP=9
+
+# --- HCM options (all optional) ---
+# The four P/S/C/O function modules are defaulted in connector-hcm-template.xml. Override them here
+# only if your Z function modules are named differently (';' separates the entries):
+#functionModules=Z_IDM_READ_P as P keys PERNR,OBJID trigger Z_IDM_TRIGGER_P;Z_IDM_READ_S as S keys OBJID trigger Z_IDM_TRIGGER_S;Z_IDM_READ_C as C keys OBJID trigger Z_IDM_TRIGGER_C;Z_IDM_READ_O as O keys OBJID trigger Z_IDM_TRIGGER_O
+
+# Explicit IT0105 subtype list (';' separated). Set this to run over the supported BAPIs alone, without
+# reading T591A (then RFC_READ_TABLE is not required):
+#infotype105Subtypes=0010;0001;0005
+
+# Wrap IT0105 writes in a BAPI transaction (commit/rollback). Default true.
+#useTransaction=true
