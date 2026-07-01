@@ -1188,24 +1188,6 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         }
     }
 
-    private void transactionCommit() throws JCoException {
-        JCoFunction function = destination.getRepository().getFunction("BAPI_TRANSACTION_COMMIT");
-        if (function == null)
-            throw new RuntimeException("BAPI_TRANSACTION_COMMIT not found in SAP.");
-
-        function.getImportParameterList().setValue("WAIT", SELECT);
-
-        executeFunction(function);
-    }
-
-    private void transactionRollback() throws JCoException {
-        JCoFunction function = destination.getRepository().getFunction("BAPI_TRANSACTION_ROLLBACK");
-        if (function == null)
-            throw new RuntimeException("BAPI_TRANSACTION_ROLLBACK not found in SAP.");
-
-        executeFunction(function);
-    }
-
     private boolean setUserCustomAttributes(Set<Attribute> attributes, JCoParameterList importParameterList, boolean select) {
         boolean updateNeeded = false;
 

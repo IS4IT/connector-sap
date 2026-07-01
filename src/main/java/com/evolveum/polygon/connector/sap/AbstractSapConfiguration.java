@@ -128,7 +128,10 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
      * * PARENT_AGR:30 - PARENT_AGR is his third column with length 30 characters
      * * next columns are ignored
      */
-    private String[] tables = {"AGR_DEFINE as ACTIVITYGROUP=MANDT:3:IGNORE,AGR_NAME:30:KEY,PARENT_AGR:30", "USGRP as GROUP=MANDT:3:IGNORE,USERGROUP:12:KEY"};
+    // No default here: an empty base default keeps the shared base free of SAP-UM-isms, so the
+    // read-only and HCM connectors don't inherit role/group tables. The SAP-UM connector restores its
+    // ACTIVITYGROUP/GROUP defaults in SapConfiguration's constructor.
+    private String[] tables = new String[0];
 
     /**
      * SAP function module used to read the tables defined above.

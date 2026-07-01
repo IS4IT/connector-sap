@@ -17,12 +17,21 @@
 package com.evolveum.polygon.connector.sap;
 
 /**
- * Configuration for the read-only {@link SapGenericConnector}. It adds nothing to
+ * Configuration for the read-only {@link SapGenericConnector}. It adds no properties to
  * {@link AbstractSapConfiguration}: the generic connector only needs the shared connection settings and the
  * generic table / function-module read configuration. A concrete (non-abstract) class is required because
  * ConnId instantiates the configuration; it also gives the generic connector its own configuration namespace
  * and a home for any future read-only-specific properties. Notably it carries none of the SAP-UM
  * ({@code BAPI_USER_*}) parameters declared by {@link SapConfiguration}.
+ *
+ * <p>It does change one inherited default: unlike the SAP-UM connector (which keeps the legacy
+ * {@code RFC_GET_TABLE_ENTRIES}), the read-only connector defaults {@code tableReadFunction} to the
+ * self-describing {@code RFC_READ_TABLE} - the modern, DDIC-driven path for new resources. A resource can
+ * still override it.
  */
 public class SapGenericConfiguration extends AbstractSapConfiguration {
+
+    public SapGenericConfiguration() {
+        setTableReadFunction(FN_READ_TABLE);
+    }
 }

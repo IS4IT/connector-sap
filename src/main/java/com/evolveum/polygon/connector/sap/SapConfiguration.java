@@ -36,6 +36,15 @@ public class SapConfiguration extends AbstractSapConfiguration {
 
     private static final String BASE_ACCOUNT_QUERY_SEPARATOR = ",";
 
+    public SapConfiguration() {
+        // SAP-UM ships with example role (AGR_DEFINE) and group (USGRP) table object classes by default,
+        // in the legacy positional RFC_GET_TABLE_ENTRIES syntax (SAP-UM's default table-read mode). This
+        // default lives here, not in the shared base, so the read-only and HCM connectors don't inherit it.
+        setTables(new String[]{
+                "AGR_DEFINE as ACTIVITYGROUP=MANDT:3:IGNORE,AGR_NAME:30:KEY,PARENT_AGR:30",
+                "USGRP as GROUP=MANDT:3:IGNORE,USERGROUP:12:KEY"});
+    }
+
     /**
      * use transaction in SAP when create/update
      */

@@ -87,6 +87,10 @@ public abstract class AbstractSapConnector<C extends AbstractSapConfiguration>
         final List<String> outputTables = new ArrayList<>();
         /** Resolved key columns per output table (strict assignments win over alias-wide candidates). */
         final Map<String, List<String>> perTableKeys = new LinkedHashMap<>();
+        /** Raw export-table name -&gt; logical table name used in attribute names (see {@link #mapFunctionModuleTableName}). */
+        final Map<String, String> logicalTableNames = new LinkedHashMap<>();
+        /** Raw export-table name -&gt; its read/write plan (flat or pivoted; see {@link #planFunctionModuleTable}). */
+        final Map<String, FmTablePlan> tablePlans = new LinkedHashMap<>();
         String triggerFmName;
         /**
          * Auto-detected single optional CHAR/NUM/STRING import parameter on the READ FM, used to
@@ -519,6 +523,8 @@ public abstract class AbstractSapConnector<C extends AbstractSapConfiguration>
             for (int t = 0; t < tablesMeta.getFieldCount(); t++) {
                 String tableName = tablesMeta.getName(t);
                 meta.outputTables.add(tableName);
+                String logicalTableName = mapFunctionModuleTableName(tableName);
+                meta.logicalTableNames.put(tableName, logicalTableName);
                 JCoRecordMetaData rmd = tables.getTable(tableName).getRecordMetaData();
 
                 Set<String> fieldNames = new LinkedHashSet<>();
@@ -530,19 +536,32 @@ public abstract class AbstractSapConnector<C extends AbstractSapConfiguration>
                         strict, candidates, fieldNames);
                 meta.perTableKeys.put(tableName, keys);
 
+                FmTablePlan plan = planFunctionModuleTable(alias, logicalTableName, fieldNames);
+                meta.tablePlans.put(tableName, plan);
+
                 for (int f = 0; f < rmd.getFieldCount(); f++) {
                     String fieldName = rmd.getName(f);
-                    String attrName = tableName + FM_SEPARATOR + fieldName;
-                    // String for every field, matching executeTableQuery / executeReadTableQuery -
-                    // simpler than per-type conversion at read time and consistent with the rest
-                    // of the connector's table-backed object classes.
-                    AttributeInfoBuilder ab = new AttributeInfoBuilder(attrName, String.class);
-                    ab.setMultiValued(true);
-                    ab.setCreateable(false);
-                    ab.setUpdateable(false);
-                    objClassBuilder.addAttributeInfo(ab.build());
-                    sapAttributesLength.put(attrName, rmd.getLength(f));
-                    sapAttributesType.put(attrName, rmd.getClassNameOfField(f));
+                    // Metadata columns are read by the connector but not surfaced to midPoint (their
+                    // validity re-surfaces inside each value's envelope; see collectTableAttributes).
+                    if (plan.isHidden(fieldName)) {
+                        continue;
+                    }
+                    boolean writable = plan.isWritable(fieldName);
+                    if (plan.isPivot()) {
+                        // The pivot column value is encoded in the attribute name, so don't also emit
+                        // it as a (redundant) field attribute.
+                        if (fieldName.equals(plan.getPivotColumn())) {
+                            continue;
+                        }
+                        for (String pivotValue : plan.getPivotValues()) {
+                            addFunctionModuleAttribute(objClassBuilder,
+                                    logicalTableName + FM_SEPARATOR + pivotValue + FM_SEPARATOR + fieldName,
+                                    rmd, f, writable);
+                        }
+                    } else {
+                        addFunctionModuleAttribute(objClassBuilder,
+                                logicalTableName + FM_SEPARATOR + fieldName, rmd, f, writable);
+                    }
                 }
             }
 
@@ -567,6 +586,24 @@ public abstract class AbstractSapConnector<C extends AbstractSapConfiguration>
             LOG.ok("Function-module object class ''{0}'' built from {1}: {2} output table(s), keys={3}",
                     alias, readFmName, meta.outputTables.size(), meta.perTableKeys);
         }
+    }
+
+    /**
+     * Emits one multi-valued String attribute for an FM output-table field. Every FM-backed field is
+     * String (matching executeTableQuery / executeReadTableQuery) - simpler than per-type conversion at
+     * read time and consistent with the rest of the connector's table-backed object classes. A field is
+     * {@code createable}/{@code updateable} only when its {@link FmTablePlan} marks it writable
+     * (default: read-only).
+     */
+    private void addFunctionModuleAttribute(ObjectClassInfoBuilder objClassBuilder, String attrName,
+            JCoRecordMetaData rmd, int fieldIndex, boolean writable) {
+        AttributeInfoBuilder ab = new AttributeInfoBuilder(attrName, String.class);
+        ab.setMultiValued(true);
+        ab.setCreateable(writable);
+        ab.setUpdateable(writable);
+        objClassBuilder.addAttributeInfo(ab.build());
+        sapAttributesLength.put(attrName, rmd.getLength(fieldIndex));
+        sapAttributesType.put(attrName, rmd.getClassNameOfField(fieldIndex));
     }
 
     /**
@@ -821,18 +858,88 @@ public abstract class AbstractSapConnector<C extends AbstractSapConfiguration>
             if (rows == null || rows.isEmpty()) {
                 continue;
             }
-            Map<String, List<Object>> perField = new LinkedHashMap<>();
-            for (Map<String, String> row : rows) {
-                for (Map.Entry<String, String> fv : row.entrySet()) {
-                    perField.computeIfAbsent(fv.getKey(), k -> new ArrayList<>()).add(fv.getValue());
-                }
-            }
-            for (Map.Entry<String, List<Object>> fv : perField.entrySet()) {
-                builder.addAttribute(tableName + FM_SEPARATOR + fv.getKey(), fv.getValue());
+            String logicalTableName = meta.logicalTableNames.getOrDefault(tableName, tableName);
+            FmTablePlan plan = meta.tablePlans.get(tableName);
+            Map<String, List<Object>> perAttr = new LinkedHashMap<>();
+            collectTableAttributes(alias, logicalTableName, plan, rows, perAttr);
+            for (Map.Entry<String, List<Object>> e : perAttr.entrySet()) {
+                builder.addAttribute(e.getKey(), e.getValue());
             }
         }
         addFunctionModuleAssociationReferences(alias, builder, perTableRows);
         return builder.build();
+    }
+
+    /**
+     * Turns one output table's already-grouped {@code rows} into {@code <attrName> -> values} entries in
+     * {@code perAttr}. Flat plan (default) emits {@code <logicalTable>.<field>}; a pivot plan buckets each
+     * row by its pivot-column value and emits {@code <logicalTable>.<value>.<field>} (the pivot column
+     * itself omitted, since it is encoded in the name), skipping rows whose pivot value is not in the
+     * plan's configured set so no attribute is produced that the schema didn't declare. Package-private
+     * and static so it is unit-testable without JCo.
+     */
+    static void collectTableAttributes(String alias, String logicalTableName, FmTablePlan plan,
+            List<Map<String, String>> rows, Map<String, List<Object>> perAttr) {
+        boolean pivot = plan != null && plan.isPivot();
+        boolean enveloped = plan != null && plan.isEnveloped();
+        String pivotColumn = pivot ? plan.getPivotColumn() : null;
+        for (Map<String, String> row : rows) {
+            String pivotValue = null;
+            if (pivot) {
+                pivotValue = row.get(pivotColumn);
+                if (pivotValue == null || pivotValue.isEmpty()) {
+                    continue;
+                }
+                if (!plan.getPivotValues().contains(pivotValue)) {
+                    // A discriminator value present in data but not in the schema enumeration (e.g. a
+                    // SUBTY missing from T591A). Emitting it would surface an attribute midPoint can't
+                    // map, so skip and warn instead.
+                    LOG.warn("FM alias ''{0}'': table {1} has pivot value ''{2}'' not in the"
+                            + " configured set {3}; row omitted", alias, logicalTableName,
+                            pivotValue, plan.getPivotValues());
+                    continue;
+                }
+            }
+            // The record's validity, re-attached to each of its payload values as an envelope.
+            String begda = enveloped ? row.get(plan.getBeginDateField()) : null;
+            String endda = enveloped ? row.get(plan.getEndDateField()) : null;
+            for (Map.Entry<String, String> fv : row.entrySet()) {
+                String field = fv.getKey();
+                if (plan != null && plan.isHidden(field)) {
+                    continue;   // metadata: read but not surfaced
+                }
+                if (pivot && field.equals(pivotColumn)) {
+                    continue;
+                }
+                String attrName = pivot
+                        ? logicalTableName + FM_SEPARATOR + pivotValue + FM_SEPARATOR + field
+                        : logicalTableName + FM_SEPARATOR + field;
+                Object value = enveloped
+                        ? valueWithValidityEnvelope(plan, field, fv.getValue(), begda, endda)
+                        : fv.getValue();
+                perAttr.computeIfAbsent(attrName, k -> new ArrayList<>()).add(value);
+            }
+        }
+    }
+
+    /**
+     * Wraps one payload {@code field=value} together with the record's validity into an {@code <item>}
+     * envelope (payload element + the plan's begin/end date fields), so validity travels with each value
+     * and time-sliced records stay coherent through midPoint's set semantics. Same serialized form the
+     * write path parses back ({@link Item}).
+     */
+    private static String valueWithValidityEnvelope(FmTablePlan plan, String field, String value,
+            String begda, String endda) {
+        Map<String, String> envelope = new LinkedHashMap<>();
+        envelope.put(field, value == null ? "" : value);
+        envelope.put(plan.getBeginDateField(), begda == null ? "" : begda);
+        envelope.put(plan.getEndDateField(), endda == null ? "" : endda);
+        try {
+            return new Item(envelope).getData();
+        } catch (TransformerException e) {
+            throw new ConnectorException("failed to build validity envelope for field '" + field
+                    + "': " + e.getMessage(), e);
+        }
     }
 
     /**
@@ -1445,7 +1552,7 @@ public abstract class AbstractSapConnector<C extends AbstractSapConfiguration>
      * Prefers the unlimited ET_DATA output and server-side sort when the system supports them, and
      * falls back to the fixed-width DATA work area otherwise. Returns one column-&gt;value map per row.
      */
-    private List<Map<String, String>> readTableData(String tableName, List<String> outputFields, String whereClause) throws JCoException {
+    protected List<Map<String, String>> readTableData(String tableName, List<String> outputFields, String whereClause) throws JCoException {
         JCoFunction function = getReadTableFunction();
         JCoParameterList imports = function.getImportParameterList();
         imports.setValue("QUERY_TABLE", tableName);
@@ -2083,6 +2190,52 @@ public abstract class AbstractSapConnector<C extends AbstractSapConfiguration>
     protected RuntimeException mapConnectorSpecificError(String type, String number, String message,
             JCoTable returnList) {
         return null;
+    }
+
+    /**
+     * Maps a function-module export-table name to the logical table name used when forming attribute
+     * names ({@code <logicalTable>.<field>}). Default is identity. Subclasses override it - e.g. the HCM
+     * connector, whose Z read FMs expose tables named after the infotype's backing DB table with an
+     * optional {@code <prefix>_} (e.g. {@code E_PA0105}), strips the prefix so attributes read
+     * {@code PA0105.<...>}.
+     */
+    protected String mapFunctionModuleTableName(String rawExportTableName) {
+        return rawExportTableName;
+    }
+
+    /**
+     * Returns the read/write plan for one FM output table, consulted once at schema-build time and
+     * cached for the read path. Default is {@link FmTablePlan#flat()}: read-only
+     * {@code <logicalTable>.<field>} attributes (the connector's historical behaviour). Subclasses
+     * override to pivot a table by a discriminator column and/or mark fields writable - e.g. the HCM
+     * connector pivots {@code PA0105} by {@code SUBTY} and makes the IT0105 value/validity fields
+     * writable on the {@code P} object class.
+     */
+    protected FmTablePlan planFunctionModuleTable(String alias, String logicalTableName, Set<String> fields) {
+        return FmTablePlan.flat();
+    }
+
+    /**
+     * Commits the current BAPI LUW via {@code BAPI_TRANSACTION_COMMIT} ({@code WAIT='X'}). Shared by the
+     * write-capable subclasses.
+     */
+    protected void transactionCommit() throws JCoException {
+        JCoFunction function = destination.getRepository().getFunction("BAPI_TRANSACTION_COMMIT");
+        if (function == null)
+            throw new RuntimeException("BAPI_TRANSACTION_COMMIT not found in SAP.");
+
+        function.getImportParameterList().setValue("WAIT", SELECT);
+
+        executeFunction(function);
+    }
+
+    /** Rolls back the current BAPI LUW via {@code BAPI_TRANSACTION_ROLLBACK}. Shared by the write-capable subclasses. */
+    protected void transactionRollback() throws JCoException {
+        JCoFunction function = destination.getRepository().getFunction("BAPI_TRANSACTION_ROLLBACK");
+        if (function == null)
+            throw new RuntimeException("BAPI_TRANSACTION_ROLLBACK not found in SAP.");
+
+        executeFunction(function);
     }
 
 }

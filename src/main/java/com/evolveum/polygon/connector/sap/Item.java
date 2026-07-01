@@ -108,6 +108,29 @@ public class Item {
         }
     }
 
+    /**
+     * Builds an item envelope from an explicit ordered field map (payload field(s) + validity), used by
+     * the HCM connector to attach each record's BEGDA/ENDDA validity to its payload value. Produces the
+     * same {@code <?xml ...?><item>...</item>} form as {@link #Item(JCoTable)}, so the value round-trips
+     * through the {@link #Item(String, boolean, String)} parser on write.
+     */
+    public Item(Map<String, String> fields) throws TransformerException {
+        Document doc = loader.newDocument();
+        Element mainRootElement = doc.createElementNS("", ITEM_NAME);
+        doc.appendChild(mainRootElement);
+        for (Map.Entry<String, String> field : fields.entrySet()) {
+            Element node = doc.createElement(field.getKey());
+            node.appendChild(doc.createTextNode(field.getValue() == null ? "" : field.getValue()));
+            mainRootElement.appendChild(node);
+            values.put(field.getKey(), field.getValue());
+        }
+        Transformer transformer = TransformerFactory.newInstance().newTransformer();
+        DOMSource source = new DOMSource(doc);
+        StreamResult result = new StreamResult(new StringWriter());
+        transformer.transform(source, result);
+        this.data = result.getWriter().toString();
+    }
+
     public Item(JCoTable agt) throws TransformerException {
         Document doc = loader.newDocument();
         Element mainRootElement = doc.createElementNS("", ITEM_NAME);
