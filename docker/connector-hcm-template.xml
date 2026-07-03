@@ -15,7 +15,7 @@
   else needs configuring. Set <cfg:infotype105Subtypes> to run over the BAPIs alone instead.
 -->
 <resource xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3" xmlns:icfs="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/resource-schema-3" xmlns:org="http://midpoint.evolveum.com/xml/ns/public/common/org-3" xmlns:q="http://prism.evolveum.com/xml/ns/public/query-3" xmlns:ri="http://midpoint.evolveum.com/xml/ns/public/resource/instance-3" xmlns:t="http://prism.evolveum.com/xml/ns/public/types-3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" oid="a1c0ffee-11c3-4a11-9e05-5a9c0ffee105">
-    <name>SAP-HCM-J11</name>
+    <name>zz-test-sap-hcm</name>
     <lifecycleState>proposed</lifecycleState>
     <connectorRef type="c:ConnectorType">
         <filter>
