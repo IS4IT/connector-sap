@@ -4,11 +4,12 @@
 #
 # Adapted from ../midpoint-lcm/docker/docker-compose.yml (itself from
 # Evolveum/midpoint-docker). Differences for this connector:
-#   - versions and the GUI host port are pinned in .env:
-#       MP_VER   midPoint image tag; use an -ubuntu tag, the plain tags are Alpine-based
-#                and the native SAP JCo library needs glibc
-#       PG_VER   PostgreSQL major version (the lcm rig hard-coded 16; here 17)
-#       MP_PORT  host port for the GUI (container is always 8080)
+#   - versions and the GUI host port can be set in .env or in the shell:
+#       MP_VER   complete midPoint image tag, default 4.11.2-ubuntu. Use an -ubuntu tag: the
+#                native SAP JCo library needs glibc, and the plain tag may be Alpine-based
+#       PG_VER   complete PostgreSQL image tag, default 17-alpine
+#       MP_PORT  host port for the GUI, default 11080 (container is always 8080)
+#   - each MP_VER has its own volumes, so 4.10 and 4.11 never share a database
 #   - the SAP connector bundle is deployed into $MIDPOINT_HOME/icf-connectors/
 #     and SAP JCo into $MIDPOINT_HOME/lib/ by docker/deploy-connector.sh
 #   - LD_LIBRARY_PATH points at $MIDPOINT_HOME/lib so JCo finds libsapjco3.so
@@ -21,7 +22,10 @@
 #   # GUI:  http://localhost:11080/midpoint   (administrator / T3stPw890uio)
 #   # Logs: docker compose -f docker/docker-compose.yml logs -f mp_server
 #   # DB:   docker compose -f docker/docker-compose.yml exec mp_data psql -U midpoint
-#   docker compose -f docker/docker-compose.yml down -v      # tear down (-v wipes volumes)
+#   docker compose -f docker/docker-compose.yml down -v      # tear down (-v wipes the volumes of this MP_VER)
+#
+# Another midPoint version (set MP_VER for "up" and "down"):
+#   MP_VER=4.10.6-ubuntu docker compose -f docker/docker-compose.yml up -d
 #
 # SAP connectivity needs the Linux SAP JCo (sapjco3.jar + libsapjco3.so) placed in
 # docker/jco/ - see docker/README.md. Without it midPoint starts but the SAP
@@ -34,7 +38,10 @@ name: connector_sap
 services:
 
   mp_data:
-    image: postgres:${PG_VER:-17}-alpine
+    image: postgres:${PG_VER:-17-alpine}
+    labels:
+      # makes Compose recreate the database container, with its other volume, when MP_VER changes
+      midpoint.version: ${MP_VER:-4.11.2-ubuntu}
     environment:
       - POSTGRES_PASSWORD=db.secret.pw.007
       - POSTGRES_USER=midpoint
@@ -111,4 +118,6 @@ networks:
 
 volumes:
   mp_data:
+    name: ${COMPOSE_PROJECT_NAME}_mp_data_${MP_VER:-4.11.2-ubuntu}
   mp_home:
+    name: ${COMPOSE_PROJECT_NAME}_mp_home_${MP_VER:-4.11.2-ubuntu}

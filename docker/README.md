@@ -23,23 +23,30 @@ The GUI host port is **MP_PORT** (default 11080) and PostgreSQL is intentionally
 published on the host, so this rig can run alongside other midPoint/Postgres test stacks
 without port clashes.
 
-Versions and the GUI port are pinned in `docker/.env`: `MP_VER` (midPoint image tag),
-`PG_VER` (PostgreSQL major version), `MP_PORT` (GUI host port).
+Versions and the GUI port can be set in `docker/.env` or in the shell. The versions are **complete image tags**:
 
-Use an `-ubuntu` image tag for `MP_VER` (e.g. `4.11.2-ubuntu`). The plain tags are Alpine-based, and the
-native SAP JCo library needs glibc.
+| Variable | Default | Note |
+| --- | --- | --- |
+| `MP_VER` | `4.11.2-ubuntu` | Use an `-ubuntu` tag. The native SAP JCo library needs glibc, and the plain tags may be Alpine-based. |
+| `PG_VER` | `17-alpine` | A plain `17` is the Debian-based image. |
+| `MP_PORT` | `11080` | GUI port on the host |
 
-midPoint 4.11 changes the repository schema. The rig does not upgrade an existing database, so after moving
-from 4.10 to 4.11 start with empty volumes (`down -v`, which deletes all rig data).
+### Testing with midPoint 4.10 and 4.11
 
-To keep the data of an existing rig, start the other version as a separate project with its own volumes. Stop the first
-rig before, because both use the same GUI port:
+Set `MP_VER`, start the rig and deploy. The same connector bundle runs in both versions:
 
 ```bash
-export COMPOSE_PROJECT_NAME=connector_sap_411 MP_VER=4.11.2-ubuntu   # also used by deploy-connector.sh
-docker compose -f docker/docker-compose.yml up -d
+export MP_VER=4.10.6-ubuntu                            # or 4.11.2-ubuntu
+docker compose -f docker/docker-compose.yml up -d      # replaces the running version
 docker/deploy-connector.sh
 ```
+
+- Each `MP_VER` has its own volumes (`connector_sap_mp_data_<MP_VER>`, `connector_sap_mp_home_<MP_VER>`), so switching
+  keeps the data of the other version. A new version starts empty. `down -v` deletes only the volumes of the current
+  `MP_VER`.
+- Only one version runs at a time.
+- The connector is stored in these volumes too. Deploy again after switching, if it has changed.
+- `SapRoleAssignmentResourceLiveTest` needs midPoint 4.11 and is skipped with 4.10.
 
 ## SAP JCo (required for the connector to load)
 
