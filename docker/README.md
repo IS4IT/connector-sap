@@ -154,6 +154,22 @@ docker/deploy-connector.sh
 The per-run `zz-test-sap-*` purge already gives the tests a clean slate, so this full reset is only
 needed when you want a pristine DB, not for normal test runs.
 
+## HR test data (`hr-testdata.sh`)
+
+`SapRoleAssignmentLiveTest` also tests roles that a user gets through an HR position. It needs two users, two positions, an
+org unit and two persons in the SAP client of `test.properties`. midPoint is not needed for this:
+
+```bash
+docker/hr-testdata.sh create     # creates what is missing, then runs SAP's user comparison for the roles
+docker/hr-testdata.sh delete     # deletes all of it
+```
+
+The data is described in `hr-testdata/*.robot`. The keywords come from the `midpoint-testkit` project, so build its image
+first (`make image` there, or name another one in `TESTKIT_IMAGE`). SAP JCo is taken from `docker/jco/`.
+
+**This writes to HR in SAP.** `hr-testdata/config/environments/test-properties.yaml` lists the object numbers it uses. Check
+that they are free in your client, and that the company code, personnel area etc. exist there.
+
 ## How deployment works
 
 Connector bundles and JCo are not bind-mounted (single-file/sub-dir bind mounts on

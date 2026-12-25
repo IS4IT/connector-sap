@@ -63,7 +63,7 @@ twice, with overlapping periods (2026-01-01 to 2027-06-30 and 2026-06-01 to 2028
       it a direct assignment. The connector sends such an addition; before, it was lost together with the composite role.
 - [x] Tested live with HR assignments, through a user on a position and through a person on a position. Client 100 has the
       test data: users `ZZTEST_HR` and `ZZTEST_HR_P`, positions 40900001 and 40900002, org unit 40900003, persons 90000001
-      and 90000002.
+      and 90000002. `docker/hr-testdata.sh` creates it again if needed.
 
 ### 4. Live sync
 

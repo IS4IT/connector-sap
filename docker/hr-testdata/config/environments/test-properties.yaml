@@ -1,0 +1,20 @@
+# Used by hr-testdata.sh, which sets the variables from src/test/resources/test.properties.
+sap:
+  host_env: SAP_HOST
+  system_number_env: SAP_SYSTEM_NUMBER
+  client_env: SAP_CLIENT
+  user_env: SAP_USER
+  password_env: SAP_PASSWORD
+  test_objects:
+    om_ids: 40900001-40900003
+    personnel_numbers: 90000001-90000002
+    user_prefix: ZZTEST_HR
+  # Must exist in the customizing of the client.
+  person_defaults:
+    company_code: "DE01"
+    personnel_area: "DE01"
+    personnel_subarea: "0001"
+    employee_group: "1"
+    employee_subgroup: "DU"
+    payroll_area: "D2"
+    controlling_area: "DE01"
