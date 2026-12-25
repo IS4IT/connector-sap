@@ -30,8 +30,14 @@ other assignments as they are. After the write it reads them again and reports a
 | Remove with dates | Removes exactly this assignment |
 | Remove by name only | **Removes all direct assignments of the role**, including dated ones made in SAP |
 
-Assignments from HR or composite roles (`ORG_FLAG` set) are never written. Set `hideIndirectActivitygroups` to `true`, so
-that midPoint does not import them as direct assignments.
+Assignments from HR or composite roles (`ORG_FLAG` set) are never written, and SAP keeps them. If a role is added directly
+with the same dates as an existing indirect assignment, the result depends on its origin:
+
+- **Composite role** (`ORG_FLAG` = `C`): the assignment becomes a direct one. The user keeps it when the composite role is
+  removed. When it is removed, it is an assignment from the composite role again.
+- **HR** (`ORG_FLAG` = `X`): nothing changes, because SAP ignores the direct assignment.
+
+Set `hideIndirectActivitygroups` to `true`, so that midPoint does not import indirect assignments as direct ones.
 
 ### Limits
 

@@ -33,8 +33,12 @@ public class RoleAssignmentPlannerTest {
     private static final RoleAssignment A1 = RoleAssignment.of("ROLE_A", "2026-01-01", "2027-06-30");
     private static final RoleAssignment A2 = RoleAssignment.of("ROLE_A", "2026-06-01", "2028-12-31");
     private static final RoleAssignment B = RoleAssignment.of("ROLE_B", "2025-01-01", "9999-12-31");
-    private static final RoleAssignment HR = new RoleAssignment("ROLE_HR", "2026-01-01", "9999-12-31", true);
-    private static final List<RoleAssignment> CURRENT = List.of(A1, A2, B, HR);
+    private static final RoleAssignment HR =
+            new RoleAssignment("ROLE_HR", "2026-01-01", "9999-12-31", RoleAssignment.Origin.HR);
+    // B is a composite role that contains CHILD
+    private static final RoleAssignment CHILD =
+            new RoleAssignment("ROLE_CHILD", "2025-01-01", "9999-12-31", RoleAssignment.Origin.COMPOSITE);
+    private static final List<RoleAssignment> CURRENT = List.of(A1, A2, B, HR, CHILD);
 
     private static Change add(RoleAssignment... values) {
         return new Change(List.of(values), List.of(), null);
@@ -76,9 +80,17 @@ public class RoleAssignmentPlannerTest {
     }
 
     @Test
-    public void addSameRowAsIndirect_changesNothing_butByNameCreatesDirectRow() {
+    public void addSameRowAsHr_changesNothing_butByNameCreatesDirectRow() {
         assertPlan(add(RoleAssignment.of("ROLE_HR", "2026-01-01", null)), A1, A2, B);
         assertPlan(add(RoleAssignment.byName("ROLE_HR")), A1, A2, B, RoleAssignment.byName("ROLE_HR"));
+    }
+
+    @Test
+    public void addSameRowAsFromComposite_makesItDirect() {
+        RoleAssignment direct = RoleAssignment.of("ROLE_CHILD", "2025-01-01", null);
+        assertPlan(add(direct), A1, A2, B, direct);
+        // otherwise the user would lose the role together with the composite role
+        assertPlan(new Change(List.of(direct), List.of(B), null), A1, A2, direct);
     }
 
     @Test
@@ -96,6 +108,8 @@ public class RoleAssignmentPlannerTest {
         assertPlan(remove(RoleAssignment.of("ROLE_A", "2020-01-01", "2020-12-31")), A1, A2, B);
         assertPlan(remove(HR), A1, A2, B);
         assertPlan(remove(RoleAssignment.byName("ROLE_HR")), A1, A2, B);
+        assertPlan(remove(CHILD), A1, A2, B);
+        assertPlan(remove(RoleAssignment.byName("ROLE_CHILD")), A1, A2, B);
     }
 
     @Test
@@ -129,7 +143,8 @@ public class RoleAssignmentPlannerTest {
 
     @Test
     public void replace_neverTurnsIndirectRolesIntoDirectOnes() {
-        assertPlan(replace(A1, A2, B, HR), A1, A2, B);
+        assertPlan(replace(A1, A2, B, HR, CHILD), A1, A2, B);
+        assertPlan(replace(A1, A2, B, RoleAssignment.byName("ROLE_CHILD")), A1, A2, B);
         assertPlan(replace(A1, A2, B, RoleAssignment.byName("ROLE_HR")), A1, A2, B);
     }
 

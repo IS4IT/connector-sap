@@ -36,10 +36,26 @@ import java.time.format.ResolverStyle;
  * @param role     role name ({@code AGR_NAME})
  * @param from     first day of validity, or {@code null}
  * @param to       last day of validity, or {@code null}
- * @param indirect {@code true} if SAP derived the assignment from HR or from a composite role
- *                 ({@code ORG_FLAG} set); such rows cannot be changed on the user
+ * @param origin   where the assignment comes from ({@code ORG_FLAG}); only direct ones can be changed on the user
  */
-record RoleAssignment(String role, String from, String to, boolean indirect) {
+record RoleAssignment(String role, String from, String to, Origin origin) {
+
+    /** Where SAP got an assignment from. */
+    enum Origin {
+        /** Assigned to the user itself. */
+        DIRECT,
+        /** Derived from a composite role of the user. SAP makes the row direct if it is also assigned directly. */
+        COMPOSITE,
+        /** Derived from HR. SAP ignores a direct assignment with the same dates. */
+        HR;
+
+        private static Origin ofOrgFlag(String orgFlag) {
+            if (StringUtil.isBlank(orgFlag)) {
+                return DIRECT;
+            }
+            return "C".equals(orgFlag.trim()) ? COMPOSITE : HR;
+        }
+    }
 
     static final String OPEN_END = "9999-12-31";
 
@@ -59,7 +75,7 @@ record RoleAssignment(String role, String from, String to, boolean indirect) {
     }
 
     static RoleAssignment of(String role, String from, String to) {
-        return new RoleAssignment(role, from, to, false);
+        return new RoleAssignment(role, from, to, Origin.DIRECT);
     }
 
     static RoleAssignment byName(String role) {
@@ -71,7 +87,12 @@ record RoleAssignment(String role, String from, String to, boolean indirect) {
         return new RoleAssignment(item.getByAttribute(SapConnector.AGR_NAME),
                 item.getByAttribute(RoleAssignmentObject.FROM_DAT),
                 item.getByAttribute(RoleAssignmentObject.TO_DAT),
-                StringUtil.isNotBlank(item.getByAttribute(RoleAssignmentObject.ORG_FLAG)));
+                Origin.ofOrgFlag(item.getByAttribute(RoleAssignmentObject.ORG_FLAG)));
+    }
+
+    /** Whether SAP derived the assignment from HR or from a composite role. */
+    boolean indirect() {
+        return origin != Origin.DIRECT;
     }
 
     boolean isByNameOnly() {

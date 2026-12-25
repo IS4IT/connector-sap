@@ -31,8 +31,8 @@ import java.util.Set;
  * <p>That BAPI always replaces the whole list, so every assignment that is not part of a change has to be
  * sent back exactly as it was. Rows that keep their role and dates are left alone by SAP.
  *
- * <p>Indirect assignments are never part of the result: SAP maintains them itself, and would compare them
- * as if they were direct ones.
+ * <p>Indirect assignments are never copied into the result: SAP maintains them itself, and would turn
+ * those from composite roles into direct ones.
  */
 final class RoleAssignmentPlanner {
 
@@ -128,8 +128,9 @@ final class RoleAssignmentPlanner {
     private static void add(Set<RoleAssignment> target, List<RoleAssignment> indirect, Change change) {
         for (RoleAssignment value : directDatedFirst(change.add())) {
             boolean exists = target.stream().anyMatch(value::matches)
-                    // SAP does not create a direct row next to an indirect one with the same dates
-                    || !value.isByNameOnly() && indirect.stream().anyMatch(value::matches);
+                    // SAP does not create a direct row next to one from HR with the same dates
+                    || !value.isByNameOnly() && indirect.stream()
+                            .anyMatch(row -> row.origin() == RoleAssignment.Origin.HR && value.matches(row));
             if (!exists) {
                 target.add(value);
             }

@@ -59,8 +59,11 @@ twice, with overlapping periods (2026-01-01 to 2027-06-30 and 2026-06-01 to 2028
 - [x] The merge option `mergeAgrNameWithExistingAcitivitygroupsValue` has no effect any more.
 - [x] Indirect assignments (`ORG_FLAG` set) are never sent. According to its source (release 700), SAP keeps HR
       assignments that are missing from the list.
-- [ ] Confirm the same for roles from **composite roles**. This needs a composite role in the test system.
-- [ ] Test live with an HR assignment. This needs a user with a role assigned through HR.
+- [x] Roles from **composite roles** are kept as well. If one of them is also added directly with the same dates, SAP makes
+      it a direct assignment. The connector sends such an addition; before, it was lost together with the composite role.
+- [x] Tested live with HR assignments, through a user on a position and through a person on a position. Client 100 has the
+      test data: users `ZZTEST_HR` and `ZZTEST_HR_P`, positions 40900001 and 40900002, org unit 40900003, persons 90000001
+      and 90000002.
 
 ### 4. Live sync
 
@@ -71,7 +74,7 @@ twice, with overlapping periods (2026-01-01 to 2027-06-30 and 2026-06-01 to 2028
 - [x] Connector (`SapRoleAssignmentLiveTest`) and midPoint (`SapRoleAssignmentResourceLiveTest`, resource `active`):
       overlapping, expired, future and open-ended assignments; add, change dates, remove; all others stay unchanged.
 - [x] Live sync after a change to role assignments only.
-- [ ] Run `SapHCMWriteLiveTest` with a person released for testing.
+- [x] `SapHCMWriteLiveTest` with person 4 in client 200.
 
 ### 6. Docker test rig
 

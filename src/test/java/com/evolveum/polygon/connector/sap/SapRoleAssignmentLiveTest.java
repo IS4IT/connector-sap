@@ -16,6 +16,7 @@
 
 package com.evolveum.polygon.connector.sap;
 
+import org.identityconnectors.framework.common.exceptions.UnknownUidException;
 import org.identityconnectors.framework.common.objects.Attribute;
 import org.identityconnectors.framework.common.objects.AttributeBuilder;
 import org.identityconnectors.framework.common.objects.AttributeDelta;
@@ -32,8 +33,10 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -41,6 +44,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * Live tests for changing role assignments with validity dates. Every test works on its own throw-away
  * {@code ZZTEST_ROLES} user, which is deleted afterwards. Role and group names are taken from the SAP system.
+ * The tests with roles from HR use existing users instead and only add and remove direct roles.
  */
 public class SapRoleAssignmentLiveTest {
 
@@ -49,6 +53,15 @@ public class SapRoleAssignmentLiveTest {
     private static final String ASSOCIATION = "ACTGROUPS";
     private static final String ASSOCIATION_WITH_DATES = "ROLE_ASSIGNMENTS";
     private static final LocalDate TODAY = LocalDate.now();
+    /** Composite role delivered by SAP. */
+    private static final String COMPOSITE_ROLE = "SAP_BC_TWB_DEVELOPER";
+    /**
+     * Existing user that holds a position (relationship {@code S A008 US}). The position has a composite and a single
+     * role ({@code S B007 AG}), which the SAP user comparison {@code PFCG_TIME_DEPENDENCY} has assigned to the user.
+     */
+    private static final String HR_POSITION_USER = "ZZTEST_HR";
+    /** The same for a person on a position: the user is linked to the person by infotype 0105, subtype 0001. */
+    private static final String HR_PERSON_USER = "ZZTEST_HR_P";
 
     private static boolean sapReachable;
 
@@ -73,10 +86,7 @@ public class SapRoleAssignmentLiveTest {
     void createUser() {
         assumeTrue(sapReachable, "live SAP system not available - skipping role assignment live test");
         connector = new SapConnector();
-        connector.init(SapAssociationLiveTest.buildConfig(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as " + ASSOCIATION,
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as " + ASSOCIATION_WITH_DATES
-                        + " with FROM_DAT, TO_DAT, ORG_FLAG"));
+        connector.init(buildConfig());
 
         List<String> roles = firstNames("ACTIVITYGROUP", 2);
         roleA = roles.get(0);
@@ -158,6 +168,90 @@ public class SapRoleAssignmentLiveTest {
     }
 
     @Test
+    public void rolesFromComposite_areKeptBySap() {
+        assumeTrue(exists(new ObjectClass("ACTIVITYGROUP"), new SapFilter(COMPOSITE_ROLE)), "no composite role " + COMPOSITE_ROLE + " in SAP");
+        RoleAssignment composite = assignment(COMPOSITE_ROLE, -10, 100);
+        add(composite);
+        Set<RoleAssignment> children = indirectAssignments();
+        assertFalse(children.isEmpty(), "SAP must assign the roles of the composite role");
+        assertDirectAndIndirect(children, composite);
+
+        updateDelta(AttributeDeltaBuilder.build("ACTIVITYGROUPS", List.of(xml(first)), null));
+        assertDirectAndIndirect(children, composite, first);
+
+        updateDelta(AttributeDeltaBuilder.build("ACTIVITYGROUPS", null, List.of(xml(first))));
+        assertDirectAndIndirect(children, composite);
+
+        // the composite role is replaced by one of its roles, with the same dates
+        RoleAssignment child = assignment(children.iterator().next().role(), -10, 100);
+        updateDelta(AttributeDeltaBuilder.build("ACTIVITYGROUPS", List.of(xml(child)), List.of(xml(composite))));
+        assertDirectAndIndirect(Set.of(), child);
+    }
+
+    @Test
+    public void hiddenIndirectRoles_areKeptAsWell() {
+        assumeTrue(exists(new ObjectClass("ACTIVITYGROUP"), new SapFilter(COMPOSITE_ROLE)), "no composite role " + COMPOSITE_ROLE + " in SAP");
+        RoleAssignment composite = assignment(COMPOSITE_ROLE, -10, 100);
+        add(composite);
+        Set<RoleAssignment> children = indirectAssignments();
+        assertFalse(children.isEmpty(), "SAP must assign the roles of the composite role");
+
+        SapConnector visible = connector;
+        SapConfiguration hiding = buildConfig();
+        hiding.setHideIndirectActivitygroups(true);
+        connector = new SapConnector();
+        try {
+            connector.init(hiding);
+            add(first);
+            assertAssignments(composite, first);
+        } finally {
+            connector.dispose();
+            connector = visible;
+        }
+        assertDirectAndIndirect(children, composite, first);
+    }
+
+    @Test
+    public void rolesFromHr_areKeptForUserOnPosition() {
+        assertHrRolesAreKept(HR_POSITION_USER);
+    }
+
+    @Test
+    public void rolesFromHr_areKeptForUserOfPerson() {
+        assertHrRolesAreKept(HR_PERSON_USER);
+    }
+
+    private void assertHrRolesAreKept(String userName) {
+        SapFilter hrUser = new SapFilter();
+        hrUser.setByUsernameEquals(userName);
+        assumeTrue(exists(ACCOUNT, hrUser), "no user " + userName + " in SAP");
+        Uid throwAwayUser = uid;
+        uid = new Uid(userName);
+        try {
+            Set<RoleAssignment> indirect = indirectAssignments();
+            assumeTrue(indirect.stream().anyMatch(row -> row.origin() == RoleAssignment.Origin.HR),
+                    "user " + userName + " has no roles from HR");
+            assertDirectAndIndirect(indirect);
+
+            add(first, overlapping);
+            assertDirectAndIndirect(indirect, first, overlapping);
+
+            updateDelta(AttributeDeltaBuilder.build("ACTIVITYGROUPS", null, List.of(xml(first))));
+            assertDirectAndIndirect(indirect, overlapping);
+
+            updateDelta(AttributeDeltaBuilder.build("ACTIVITYGROUPS.AGR_NAME", null, List.of(roleA)));
+            assertDirectAndIndirect(indirect);
+        } finally {
+            try {
+                // removes the direct roles only
+                connector.update(ACCOUNT, uid, Set.of(AttributeBuilder.build("ACTIVITYGROUPS")), null);
+            } finally {
+                uid = throwAwayUser;
+            }
+        }
+    }
+
+    @Test
     public void roleOnlyChange_isReportedByLiveSync() {
         SyncToken token = connector.getLatestSyncToken(ACCOUNT);
         // the user was created just now, so wait until only the role change is newer than the token
@@ -186,6 +280,13 @@ public class SapRoleAssignmentLiveTest {
         assertAssignments(first);
     }
 
+    private static SapConfiguration buildConfig() {
+        return SapAssociationLiveTest.buildConfig(
+                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as " + ASSOCIATION,
+                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as " + ASSOCIATION_WITH_DATES
+                        + " with FROM_DAT, TO_DAT, ORG_FLAG");
+    }
+
     private void add(RoleAssignment... assignments) {
         List<String> values = new ArrayList<>();
         for (RoleAssignment assignment : assignments) {
@@ -199,10 +300,34 @@ public class SapRoleAssignmentLiveTest {
     }
 
     private void assertAssignments(RoleAssignment... expected) {
+        assertDirectAndIndirect(Set.of(), expected);
+    }
+
+    private void assertDirectAndIndirect(Set<RoleAssignment> indirect, RoleAssignment... direct) {
+        List<RoleAssignment> actual = readAssignments();
+        Set<RoleAssignment> expected = new HashSet<>(indirect);
+        expected.addAll(List.of(direct));
+        assertEquals(expected.size(), actual.size(), actual.toString());
+        assertEquals(expected, Set.copyOf(actual));
+    }
+
+    private Set<RoleAssignment> indirectAssignments() {
+        return readAssignments().stream().filter(RoleAssignment::indirect).collect(Collectors.toSet());
+    }
+
+    private List<RoleAssignment> readAssignments() {
         Attribute stored = SapAssociationLiveTest.readUser(connector, uid).getAttributeByName("ACTIVITYGROUPS");
-        List<RoleAssignment> actual = AccountDeltas.toRoleAssignments(Set.of(stored));
-        assertEquals(expected.length, actual.size(), actual.toString());
-        assertEquals(Set.of(expected), Set.copyOf(actual));
+        return AccountDeltas.toRoleAssignments(Set.of(stored));
+    }
+
+    private boolean exists(ObjectClass objectClass, SapFilter filter) {
+        List<ConnectorObject> found = new ArrayList<>();
+        try {
+            connector.executeQuery(objectClass, filter, found::add, null);
+        } catch (UnknownUidException e) {
+            return false;
+        }
+        return !found.isEmpty();
     }
 
     private boolean isReportedSince(SyncToken token) {

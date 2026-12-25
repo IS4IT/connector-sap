@@ -163,7 +163,9 @@ that Javadoc is the spec and the `*ParsingTest` classes are the guard:
 - **`AccountDeltas`** splits the deltas of `updateDelta` into role changes and other attributes. midPoint uses
   `UpdateDeltaOp` for all user attributes; `UpdateOp` stays for other callers and uses the same write path.
 - **`RoleAssignmentPlanner`** (no JCo, unit-tested) applies the change to the rows just read from SAP and returns the
-  complete list. An assignment (`RoleAssignment`) is identified by role + from + to. Rows with `ORG_FLAG` are never sent.
+  complete list. An assignment (`RoleAssignment`) is identified by role + from + to. Rows with `ORG_FLAG` are never
+  sent back. A requested direct assignment that equals a row from a composite role (`C`) is sent, and SAP makes it direct;
+  one that equals a row from HR (`X`) is not, because SAP ignores it.
 - After the commit, the connector reads the rows again and fails if they differ from the plan.
 - Every `BAPI_USER_GET_DETAIL` call must send a blank `CACHE_RESULTS` (`readUserDetail`), otherwise SAP returns old data.
 - **`RoleAssignmentObject`** builds the embedded class `USER_<NAME>` for an association with dates. Its UID is
