@@ -129,6 +129,14 @@ public class SapResourceLiveTest {
         }
     }
 
+    static boolean isRigAvailable() {
+        return rigAvailable;
+    }
+
+    static String getTemplateOid() {
+        return templateOid;
+    }
+
     /**
      * Configuring a {@code <cfg:tables>} alias against a SAP table the connector user cannot read
      * (or that does not exist at all) must cause the resource's test connection to fail with a
@@ -517,16 +525,8 @@ public class SapResourceLiveTest {
      * ACTGROUPS reference has both an {@code oid} (midPoint linked it to an existing
      * {@code ACTIVITYGROUP} shadow) and a {@code targetName} (the AGR_NAME midPoint resolved).
      *
-     * <p>The {@code with} clause is intentionally NOT used here. ConnId 1.6 expects per-reference
-     * metadata fields to be valid attributes of the embedded object's class - midPoint's
-     * {@code ConnIdToUcfObjectConversion#convertReferenceToReferenceAttributeValue} validates every
-     * attribute on a reference against the embedded class's schema. We embed each reference with
-     * {@code ObjectClass=ACTIVITYGROUP}, but the metadata fields (FROM_DAT, TO_DAT, AGR_TEXT,
-     * ORG_FLAG) live on the user-role assignment relation, not on AGR_DEFINE, so midPoint rejects
-     * the shadow with {@code Unknown attribute}. The {@code with} clause round-trips correctly via
-     * direct JCo (see {@code SapAssociationLiveTest#withClauseMetadataRoundTrip}); making it work
-     * through midPoint requires declaring the synthetic embedded class with its own attributes,
-     * which ConnId 1.6's AttributeInfoBuilder doesn't currently expose. v2 follow-up.
+     * <p>Uses the association without dates. {@link SapRoleAssignmentResourceLiveTest} covers the one with
+     * {@code FROM_DAT} and {@code TO_DAT}.
      */
     @Test
     public void nativeAssociationLeavesResourceWithReferencesForInspection() throws Exception {
@@ -761,7 +761,7 @@ public class SapResourceLiveTest {
         }
     }
 
-    private static HttpResponse<String> send(String method, String path, String body, String contentType) throws Exception {
+    static HttpResponse<String> send(String method, String path, String body, String contentType) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(restUrl + path))
                 .header("Authorization", authHeader)
                 .header("Accept", "application/xml");
@@ -774,17 +774,17 @@ public class SapResourceLiveTest {
         return HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private static Document parse(String xml) throws Exception {
+    static Document parse(String xml) throws Exception {
         DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
         f.setNamespaceAware(true);
         return f.newDocumentBuilder().parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static String xpathString(Document doc, String expr) throws Exception {
+    static String xpathString(Document doc, String expr) throws Exception {
         return (String) XPathFactory.newInstance().newXPath().evaluate(expr, doc, XPathConstants.STRING);
     }
 
-    private static NodeList xpathNodes(Document doc, String expr) throws Exception {
+    static NodeList xpathNodes(Document doc, String expr) throws Exception {
         return (NodeList) XPathFactory.newInstance().newXPath().evaluate(expr, doc, XPathConstants.NODESET);
     }
 

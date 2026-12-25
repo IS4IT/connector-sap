@@ -450,7 +450,7 @@ public abstract class AbstractSapConnector<C extends AbstractSapConfiguration>
         for (AssociationSpec spec : specs.values()) {
             if (isAliasEqual(spec.getSourceClass(), classAlias)) {
                 AttributeInfo forward = buildReferenceAttributeInfo(spec.getName(),
-                        spec.getTargetClass(), AttributeInfo.RoleInReference.SUBJECT, writeable);
+                        spec.getReferencedClass(), AttributeInfo.RoleInReference.SUBJECT, writeable);
                 try {
                     objClassBuilder.addAttributeInfo(forward);
                 } catch (IllegalArgumentException e) {

@@ -1,0 +1,275 @@
+<!--
+  Copyright (c) 2026 IS4IT
+
+  SAP role assignments with validity dates in both directions, used by SapRoleAssignmentResourceLiveTest.
+  Needs midPoint 4.11 or later. The connection comes from the template of the Docker rig.
+-->
+<resource xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+          xmlns:icfs="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/resource-schema-3"
+          xmlns:ri="http://midpoint.evolveum.com/xml/ns/public/resource/instance-3"
+          oid="5a900000-0000-4000-8000-000000000003">
+    <name>zz-test-sap-role-assignments</name>
+    <lifecycleState>active</lifecycleState>
+    <super><resourceRef oid="@TEMPLATE_OID@"/></super>
+    <connectorConfiguration xmlns:icfc="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/connector-schema-3">
+        <icfc:configurationProperties xmlns:cfg="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/bundle/com.evolveum.polygon.connector-sap/com.evolveum.polygon.connector.sap.SapConnector">
+            <cfg:useNativeNames>false</cfg:useNativeNames>
+            <cfg:useNativeClassNames>true</cfg:useNativeClassNames>
+            <!-- SAP manages roles from HR or composite roles itself -->
+            <cfg:hideIndirectActivitygroups>true</cfg:hideIndirectActivitygroups>
+            <cfg:associations>USER.ACTIVITYGROUPS.AGR_NAME -&gt; ACTIVITYGROUP.AGR_NAME as ACTGROUPS with FROM_DAT, TO_DAT</cfg:associations>
+        </icfc:configurationProperties>
+    </connectorConfiguration>
+    <schemaHandling>
+        <objectType>
+            <kind>account</kind>
+            <intent>default</intent>
+            <delineation>
+                <objectClass>ri:USER</objectClass>
+            </delineation>
+            <focus>
+                <type>UserType</type>
+                <archetypeRef oid="5a900000-0000-4000-8000-000000000001"/>
+            </focus>
+            <attribute>
+                <ref>icfs:name</ref>
+                <correlator/>
+                <inbound>
+                    <target><path>name</path></target>
+                </inbound>
+                <outbound>
+                    <source><path>name</path></source>
+                </outbound>
+            </attribute>
+            <synchronization>
+                <reaction>
+                    <situation>unmatched</situation>
+                    <actions><addFocus/></actions>
+                </reaction>
+                <reaction>
+                    <situation>unlinked</situation>
+                    <actions><link/></actions>
+                </reaction>
+                <reaction>
+                    <situation>linked</situation>
+                    <actions><synchronize/></actions>
+                </reaction>
+            </synchronization>
+        </objectType>
+        <objectType>
+            <kind>entitlement</kind>
+            <intent>role</intent>
+            <delineation>
+                <objectClass>ri:ACTIVITYGROUP</objectClass>
+            </delineation>
+            <focus>
+                <type>RoleType</type>
+                <archetypeRef oid="5a900000-0000-4000-8000-000000000002"/>
+            </focus>
+            <attribute>
+                <ref>icfs:name</ref>
+                <correlator/>
+                <inbound>
+                    <target><path>name</path></target>
+                </inbound>
+            </attribute>
+            <synchronization>
+                <reaction>
+                    <situation>unmatched</situation>
+                    <actions><addFocus/></actions>
+                </reaction>
+                <reaction>
+                    <situation>unlinked</situation>
+                    <actions><link/></actions>
+                </reaction>
+                <reaction>
+                    <situation>linked</situation>
+                    <actions><synchronize/></actions>
+                </reaction>
+            </synchronization>
+        </objectType>
+        <associationType>
+            <name>sapRoleAssignment</name>
+            <subject>
+                <objectType>
+                    <kind>account</kind>
+                    <intent>default</intent>
+                </objectType>
+                <association>
+                    <ref>ri:ACTGROUPS</ref>
+                    <outbound>
+                        <name>role-assignment-outbound</name>
+                        <documentation>
+                            The target set tells midPoint which assignments it may remove from SAP: only those it knows
+                            from its own assignments. Without it, a changed date would leave the assignment with the
+                            old dates in SAP. With the set "all", midPoint would also remove assignments that were
+                            added in SAP after the last import.
+                        </documentation>
+                        <expression>
+                            <associationConstruction>
+                                <attribute>
+                                    <ref>ri:FROM_DAT</ref>
+                                    <mapping>
+                                        <name>from-outbound</name>
+                                        <documentation>
+                                            Fails on purpose if the start date is missing, so nothing is changed. SAP would
+                                            use the current date, and midPoint could not match the two assignments and
+                                            would create duplicates.
+                                        </documentation>
+                                        <source><path>activation/validFrom</path></source>
+                                        <expression>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>validFrom.strftime('%Y-%m-%d')</code>
+                                            </script>
+                                        </expression>
+                                    </mapping>
+                                </attribute>
+                                <attribute>
+                                    <ref>ri:TO_DAT</ref>
+                                    <mapping>
+                                        <name>to-outbound</name>
+                                        <source><path>activation/validTo</path></source>
+                                        <expression>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>isPresent(validTo) ? validTo.strftime('%Y-%m-%d') : nil</code>
+                                            </script>
+                                        </expression>
+                                    </mapping>
+                                </attribute>
+                                <objectRef>
+                                    <ref>ri:AGR_NAME</ref>
+                                    <mapping>
+                                        <name>role-outbound</name>
+                                        <expression><associationFromLink/></expression>
+                                    </mapping>
+                                </objectRef>
+                            </associationConstruction>
+                        </expression>
+                        <target>
+                            <set>
+                                <condition>
+                                    <script>
+                                        <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                        <code>focus.assignment.exists(a, isPresent(a.identifier) &amp;&amp; input.attributes.uid.endsWith('|' + a.identifier))</code>
+                                    </script>
+                                </condition>
+                            </set>
+                        </target>
+                    </outbound>
+                    <inbound>
+                        <name>role-assignment-inbound</name>
+                        <expression>
+                            <associationSynchronization>
+                                <attribute>
+                                    <ref>ri:FROM_DAT</ref>
+                                    <mapping>
+                                        <name>from-inbound</name>
+                                        <expression>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>isPresent(input) ? timestamp(input + 'T00:00:00Z') : nil</code>
+                                            </script>
+                                        </expression>
+                                        <target><path>activation/validFrom</path></target>
+                                    </mapping>
+                                </attribute>
+                                <attribute>
+                                    <ref>ri:TO_DAT</ref>
+                                    <mapping>
+                                        <name>to-inbound</name>
+                                        <documentation>The last day is included in SAP</documentation>
+                                        <expression>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>isPresent(input) ? timestamp(input + 'T23:59:59Z') : nil</code>
+                                            </script>
+                                        </expression>
+                                        <target><path>activation/validTo</path></target>
+                                    </mapping>
+                                </attribute>
+                                <objectRef>
+                                    <ref>ri:AGR_NAME</ref>
+                                    <mapping>
+                                        <name>role-inbound</name>
+                                        <expression><shadowOwnerReferenceSearch/></expression>
+                                        <target><path>targetRef</path></target>
+                                    </mapping>
+                                    <mapping>
+                                        <name>identifier-inbound</name>
+                                        <documentation>
+                                            Role and dates as they are in SAP. The outbound mapping needs them to find
+                                            the assignment in SAP after its dates were changed in midPoint.
+                                        </documentation>
+                                        <source>
+                                            <name>role</name>
+                                            <path>$object/attributes/icfs:name</path>
+                                        </source>
+                                        <source>
+                                            <name>from</name>
+                                            <path>$association/attributes/ri:FROM_DAT</path>
+                                        </source>
+                                        <source>
+                                            <name>to</name>
+                                            <path>$association/attributes/ri:TO_DAT</path>
+                                        </source>
+                                        <expression>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>role + '|' + from + '|' + (isPresent(to) ? to : '9999-12-31')</code>
+                                            </script>
+                                        </expression>
+                                        <target><path>identifier</path></target>
+                                    </mapping>
+                                </objectRef>
+                                <correlation>
+                                    <correlators>
+                                        <items>
+                                            <documentation>
+                                                The end date cannot be used here: midPoint does not correlate at all if one
+                                                of the items has no value, and it supports only one correlator for associations.
+                                            </documentation>
+                                            <item><ref>targetRef</ref></item>
+                                            <item><ref>activation/validFrom</ref></item>
+                                        </items>
+                                    </correlators>
+                                </correlation>
+                                <synchronization>
+                                    <reaction>
+                                        <situation>unmatched</situation>
+                                        <actions><addFocusValue/></actions>
+                                    </reaction>
+                                    <reaction>
+                                        <documentation>
+                                            The user already has the role, but with another start date. Required to
+                                            import several assignments of the same role.
+                                            RISK: leave this reaction out if SAP roles are also assigned through
+                                            business roles. Otherwise midPoint adds these SAP roles as direct
+                                            assignments too, and the user keeps them when the business role is removed.
+                                        </documentation>
+                                        <situation>matchedIndirectly</situation>
+                                        <actions><addFocusValue/></actions>
+                                    </reaction>
+                                    <reaction>
+                                        <situation>matched</situation>
+                                        <actions><synchronize/></actions>
+                                    </reaction>
+                                </synchronization>
+                            </associationSynchronization>
+                        </expression>
+                    </inbound>
+                </association>
+            </subject>
+        </associationType>
+    </schemaHandling>
+    <!--
+      By default, midPoint only caches attributes that are described in schemaHandling. Without the cached dates, it
+      could not match the role assignments when it works with the cached account, and would remove them from the user.
+    -->
+    <caching>
+        <scope>
+            <attributes>all</attributes>
+        </scope>
+    </caching>
+</resource>

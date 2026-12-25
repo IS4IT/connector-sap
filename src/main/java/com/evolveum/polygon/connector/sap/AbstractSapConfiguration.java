@@ -282,8 +282,13 @@ public abstract class AbstractSapConfiguration extends AbstractConfiguration {
      * with a legacy attribute - the existing schema. Per-row metadata fields are opt-in via the
      * {@code with} clause; omitted = reference-only.
      *
+     * <p>On {@code USER.ACTIVITYGROUPS} the {@code with} clause needs {@code FROM_DAT} and {@code TO_DAT},
+     * and allows {@code ORG_FLAG} in addition. Every value is then an object of the embedded class
+     * {@code USER_<NAME>} with these fields and a reference {@code AGR_NAME} to the role, so a user can hold
+     * the same role several times with different dates (see {@link RoleAssignmentObject}).
+     *
      * <p>Example:
-     * <pre>{@code USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS with FROM_DAT, TO_DAT, AGR_TEXT, ORG_FLAG}</pre>
+     * <pre>{@code USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS with FROM_DAT, TO_DAT, ORG_FLAG}</pre>
      */
     private String[] associations = {};
 

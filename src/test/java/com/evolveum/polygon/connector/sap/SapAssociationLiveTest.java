@@ -82,6 +82,10 @@ public class SapAssociationLiveTest {
         sapReachable = SapLiveTestSupport.sapReachable(buildConfig());
     }
 
+    static boolean isSapReachable() {
+        return sapReachable;
+    }
+
     /**
      * End-to-end write round-trip: create a USER, assign one role via the native ACTGROUPS
      * attribute, re-read, verify the role is there - both on the new ACTGROUPS reference and on
@@ -127,10 +131,9 @@ public class SapAssociationLiveTest {
     }
 
     /**
-     * Round-trip on the {@code with} clause: the connector emits FROM_DAT and AGR_TEXT on the
-     * reference's identification, sends them through BAPI_USER_ACTGROUPS_ASSIGN, and surfaces them
-     * back on the next read. SAP defaults FROM_DAT to "today" when omitted and TO_DAT to
-     * "9999-12-31", so we set FROM_DAT to a specific date and assert that date round-trips.
+     * Round-trip on the {@code with} clause: a role assignment object with FROM_DAT and TO_DAT is written
+     * and read back. SAP defaults FROM_DAT to "today" when omitted, so we set a specific date and assert
+     * that it round-trips.
      */
     @Test
     public void withClauseMetadataRoundTrip() {
@@ -141,7 +144,7 @@ public class SapAssociationLiveTest {
         try {
             connector.init(buildConfig(
                     "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS"
-                            + " with FROM_DAT, TO_DAT, AGR_TEXT"));
+                            + " with FROM_DAT, TO_DAT, ORG_FLAG"));
 
             String userName = USER_PREFIX + "WRT2";
             uid = createBareUser(connector, userName);
@@ -149,18 +152,18 @@ public class SapAssociationLiveTest {
             // SAP stores DATS internally as yyyyMMdd but JCo converts to ISO yyyy-MM-dd for both
             // typed input and typed read-back. Use ISO so the round-trip comparison is unambiguous.
             String fromDat = "2026-01-01";
-            String toDat = "9999-12-31";
-            ConnectorObjectReference refWithDates = buildRoleReference(TEST_ROLE,
-                    AttributeBuilder.build("FROM_DAT", fromDat),
-                    AttributeBuilder.build("TO_DAT", toDat));
+            String toDat = "2027-12-31";
+            ConnectorObjectReference refWithDates = buildRoleAssignment("ACTGROUPS", TEST_ROLE, fromDat, toDat);
 
             Set<Attribute> mods = new LinkedHashSet<>();
             mods.add(AttributeBuilder.build("ACTGROUPS", Collections.singletonList(refWithDates)));
             connector.update(new ObjectClass("__ACCOUNT__"), uid, mods, null);
 
             ConnectorObject read = readUser(connector, uid);
-            ConnectorObjectReference echoed = findReferenceForRole(read, "ACTGROUPS", TEST_ROLE);
-            assertNotNull(echoed, "ACTGROUPS reference for " + TEST_ROLE + " must surface after the write");
+            List<Object> assignments = AttributeUtil.find("ACTGROUPS", read.getAttributes()).getValue();
+            assertEquals(1, assignments.size());
+            ConnectorObjectReference echoed = (ConnectorObjectReference) assignments.get(0);
+            assertEquals(TEST_ROLE, RoleAssignmentObject.getRoleName(echoed.getValue()));
             String readBackFrom = identificationFieldValue(echoed, "FROM_DAT");
             String readBackTo = identificationFieldValue(echoed, "TO_DAT");
             assertEquals(fromDat, readBackFrom,
@@ -209,7 +212,7 @@ public class SapAssociationLiveTest {
 
     // --- helpers --------------------------------------------------------------------------------
 
-    private static SapConfiguration buildConfig(String... assocLines) {
+    static SapConfiguration buildConfig(String... assocLines) {
         SapConfiguration c = new SapConfiguration();
         if (props.containsKey("loadBalancing")) {
             c.setLoadBalancing(Boolean.parseBoolean(props.getProperty("loadBalancing")));
@@ -240,7 +243,7 @@ public class SapAssociationLiveTest {
      * Minimal SAP user create: Name (the SAP USERNAME) + ADDRESS.LASTNAME + an initial password.
      * BAPI_USER_CREATE1 requires LASTNAME and a non-empty password (else returns error 290).
      */
-    private static Uid createBareUser(SapConnector connector, String userName) {
+    static Uid createBareUser(SapConnector connector, String userName) {
         Set<Attribute> attrs = new LinkedHashSet<>();
         attrs.add(AttributeBuilder.build(Name.NAME, userName));
         attrs.add(AttributeBuilder.build("ADDRESS.LASTNAME", "Assoc Test"));
@@ -251,7 +254,7 @@ public class SapAssociationLiveTest {
         return uid;
     }
 
-    private static ConnectorObject readUser(SapConnector connector, Uid uid) {
+    static ConnectorObject readUser(SapConnector connector, Uid uid) {
         // Account queries go through BAPI_USER_GET_DETAIL via SapFilter#byNameEquals (NOT
         // getBasicByNameEquals - that's the tables/profile path), which needs option=EQ,
         // parameter=USERNAME, value=<userName>. setByUsernameEquals wires those up.
@@ -266,14 +269,22 @@ public class SapAssociationLiveTest {
         return found.get(0);
     }
 
-    private static ConnectorObjectReference buildRoleReference(String roleName, Attribute... extras) {
+    static ConnectorObjectReference buildRoleReference(String roleName) {
+        return new ConnectorObjectReference(new ConnectorObjectIdentification(
+                new ObjectClass("ACTIVITYGROUP"), Set.of(new Name(roleName))));
+    }
+
+    /** A role assignment object as midPoint sends it; {@code toDat} may be null for an open end. */
+    static ConnectorObjectReference buildRoleAssignment(String association, String roleName, String fromDat,
+            String toDat) {
         Set<Attribute> attrs = new LinkedHashSet<>();
-        attrs.add(new Name(roleName));
-        if (extras != null) {
-            attrs.addAll(java.util.Arrays.asList(extras));
+        attrs.add(AttributeBuilder.build("AGR_NAME", buildRoleReference(roleName)));
+        attrs.add(AttributeBuilder.build("FROM_DAT", fromDat));
+        if (toDat != null) {
+            attrs.add(AttributeBuilder.build("TO_DAT", toDat));
         }
         return new ConnectorObjectReference(new ConnectorObjectIdentification(
-                new ObjectClass("ACTIVITYGROUP"), attrs));
+                new ObjectClass("USER_" + association), attrs));
     }
 
     private static void assertReferenceTargetPresent(ConnectorObject obj, String attrName, String expectedTarget) {
@@ -301,28 +312,13 @@ public class SapAssociationLiveTest {
                 "expected legacy " + attrName + " to contain " + expectedKey + "; got: " + attr.getValue());
     }
 
-    private static ConnectorObjectReference findReferenceForRole(ConnectorObject obj, String attrName, String role) {
-        Attribute attr = AttributeUtil.find(attrName, obj.getAttributes());
-        if (attr == null || attr.getValue() == null) {
-            return null;
-        }
-        for (Object v : attr.getValue()) {
-            if (!(v instanceof ConnectorObjectReference)) continue;
-            ConnectorObjectReference ref = (ConnectorObjectReference) v;
-            if (role.equals(identificationFieldValue(ref, Name.NAME))) {
-                return ref;
-            }
-        }
-        return null;
-    }
-
     private static String identificationFieldValue(ConnectorObjectReference ref, String fieldName) {
         if (ref.getValue() == null) return null;
         Attribute a = AttributeUtil.find(fieldName, ref.getValue().getAttributes());
         return a == null ? null : AttributeUtil.getStringValue(a);
     }
 
-    private static void cleanup(SapConnector connector, Uid uid) {
+    static void cleanup(SapConnector connector, Uid uid) {
         if (uid != null) {
             try {
                 connector.delete(new ObjectClass("__ACCOUNT__"), uid, null);

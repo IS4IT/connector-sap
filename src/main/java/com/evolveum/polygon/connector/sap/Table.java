@@ -88,7 +88,7 @@ public class Table {
                         if (item == null) {
                             throw new InvalidAttributeValueException("Value " + null + " must be not null for attribute " + attrName);
                         }
-                        boolean isXml = item.startsWith("<?xml");
+                        boolean isXml = item.startsWith("<?xml") || item.startsWith("<item");
                         this.values.add(new Item(item, isXml, attrName));
                     }
                 }

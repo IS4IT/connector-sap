@@ -122,52 +122,52 @@ public class SapAssociationWriteTranslationTest {
     @Test
     public void referenceWithMetadata_emitsXmlEnvelope() {
         Map<String, AssociationSpec> specs = parsedSpecs(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS"
-                        + " with FROM_DAT, TO_DAT, AGR_TEXT");
-        Attribute actGroups = AttributeBuilder.build("ACTGROUPS", Collections.singletonList(
-                refTo("ACTIVITYGROUP", "ROLE_X",
-                        AttributeBuilder.build("FROM_DAT", "20260101"),
-                        AttributeBuilder.build("TO_DAT", "99991231"),
-                        AttributeBuilder.build("AGR_TEXT", "Audit role"))));
+                "USER.PROFILES.BAPIPROF -> PROFILE.BAPIPROF as USRPROFILES"
+                        + " with BAPIPTEXT, BAPITYPE, BAPIAKTPS");
+        Attribute profiles = AttributeBuilder.build("USRPROFILES", Collections.singletonList(
+                refTo("PROFILE", "ROLE_X",
+                        AttributeBuilder.build("BAPITYPE", "S"),
+                        AttributeBuilder.build("BAPIAKTPS", "A"),
+                        AttributeBuilder.build("BAPIPTEXT", "Audit profile"))));
         Map<String, Attribute> out = byName(SapConnector.translateAssociationAttributesToLegacy(
-                Collections.singleton(actGroups), specs));
-        Attribute legacy = out.get("ACTIVITYGROUPS");
+                Collections.singleton(profiles), specs));
+        Attribute legacy = out.get("PROFILES");
         assertNotNull(legacy);
         assertEquals(1, legacy.getValue().size());
         String xml = (String) legacy.getValue().get(0);
         assertTrue(xml.startsWith("<?xml"), "envelope must start with the XML declaration so the legacy Item parser switches to XML mode: " + xml);
-        assertTrue(xml.contains("<AGR_NAME>ROLE_X</AGR_NAME>"), "missing key field element: " + xml);
-        assertTrue(xml.contains("<FROM_DAT>20260101</FROM_DAT>"), "missing FROM_DAT: " + xml);
-        assertTrue(xml.contains("<TO_DAT>99991231</TO_DAT>"), "missing TO_DAT: " + xml);
-        assertTrue(xml.contains("<AGR_TEXT>Audit role</AGR_TEXT>"), "missing AGR_TEXT: " + xml);
+        assertTrue(xml.contains("<BAPIPROF>ROLE_X</BAPIPROF>"), "missing key field element: " + xml);
+        assertTrue(xml.contains("<BAPITYPE>S</BAPITYPE>"), "missing BAPITYPE: " + xml);
+        assertTrue(xml.contains("<BAPIAKTPS>A</BAPIAKTPS>"), "missing BAPIAKTPS: " + xml);
+        assertTrue(xml.contains("<BAPIPTEXT>Audit profile</BAPIPTEXT>"), "missing BAPIPTEXT: " + xml);
     }
 
     @Test
     public void absentWithFieldsAreOmitted() {
         Map<String, AssociationSpec> specs = parsedSpecs(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS"
-                        + " with FROM_DAT, TO_DAT");
-        // No FROM_DAT/TO_DAT on the reference - the helper must still emit the key, just no metadata elements.
-        Attribute actGroups = AttributeBuilder.build("ACTGROUPS", Collections.singletonList(
-                refTo("ACTIVITYGROUP", "ROLE_Y")));
+                "USER.PROFILES.BAPIPROF -> PROFILE.BAPIPROF as USRPROFILES"
+                        + " with BAPITYPE, BAPIAKTPS");
+        // No BAPITYPE/BAPIAKTPS on the reference - the helper must still emit the key, just no metadata elements.
+        Attribute profiles = AttributeBuilder.build("USRPROFILES", Collections.singletonList(
+                refTo("PROFILE", "ROLE_Y")));
         String xml = (String) byName(SapConnector.translateAssociationAttributesToLegacy(
-                Collections.singleton(actGroups), specs)).get("ACTIVITYGROUPS").getValue().get(0);
-        assertTrue(xml.contains("<AGR_NAME>ROLE_Y</AGR_NAME>"));
-        assertTrue(!xml.contains("FROM_DAT"), "FROM_DAT absent on reference -> must not appear in xml: " + xml);
-        assertTrue(!xml.contains("TO_DAT"), "TO_DAT absent on reference -> must not appear in xml: " + xml);
+                Collections.singleton(profiles), specs)).get("PROFILES").getValue().get(0);
+        assertTrue(xml.contains("<BAPIPROF>ROLE_Y</BAPIPROF>"));
+        assertTrue(!xml.contains("BAPITYPE"), "BAPITYPE absent on reference -> must not appear in xml: " + xml);
+        assertTrue(!xml.contains("BAPIAKTPS"), "BAPIAKTPS absent on reference -> must not appear in xml: " + xml);
     }
 
     @Test
     public void xmlEscapingOnSpecialChars() {
         Map<String, AssociationSpec> specs = parsedSpecs(
-                "USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS with AGR_TEXT");
-        Attribute actGroups = AttributeBuilder.build("ACTGROUPS", Collections.singletonList(
-                refTo("ACTIVITYGROUP", "ROLE_<&>",
-                        AttributeBuilder.build("AGR_TEXT", "M&Ms \"finance\" team"))));
+                "USER.PROFILES.BAPIPROF -> PROFILE.BAPIPROF as USRPROFILES with BAPIPTEXT");
+        Attribute profiles = AttributeBuilder.build("USRPROFILES", Collections.singletonList(
+                refTo("PROFILE", "ROLE_<&>",
+                        AttributeBuilder.build("BAPIPTEXT", "M&Ms \"finance\" team"))));
         String xml = (String) byName(SapConnector.translateAssociationAttributesToLegacy(
-                Collections.singleton(actGroups), specs)).get("ACTIVITYGROUPS").getValue().get(0);
+                Collections.singleton(profiles), specs)).get("PROFILES").getValue().get(0);
         assertTrue(xml.contains("ROLE_&lt;&amp;&gt;"), "key value must be escaped: " + xml);
-        assertTrue(xml.contains("M&amp;Ms &quot;finance&quot; team"), "AGR_TEXT must be escaped: " + xml);
+        assertTrue(xml.contains("M&amp;Ms &quot;finance&quot; team"), "BAPIPTEXT must be escaped: " + xml);
     }
 
     @Test

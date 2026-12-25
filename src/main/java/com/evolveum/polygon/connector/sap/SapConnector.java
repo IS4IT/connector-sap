@@ -17,6 +17,8 @@
 
 package com.evolveum.polygon.connector.sap;
 
+import com.evolveum.polygon.connector.sap.RoleAssignmentPlanner.Change;
+import com.evolveum.polygon.connector.sap.RoleAssignmentPlanner.Plan;
 import com.sap.conn.jco.*;
 import org.identityconnectors.common.StringUtil;
 import org.identityconnectors.common.logging.Log;
@@ -48,7 +50,8 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 
 @ConnectorClass(displayNameKey = "sap.connector.display", configurationClass = SapConfiguration.class)
-public class SapConnector extends AbstractSapConnector<SapConfiguration> implements CreateOp, DeleteOp, UpdateOp {
+public class SapConnector extends AbstractSapConnector<SapConfiguration> implements CreateOp, DeleteOp, UpdateOp,
+        UpdateDeltaOp {
 
     private static final Log LOG = Log.getLog(SapConnector.class);
 
@@ -82,7 +85,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
             Set.of("BAPI_TRANSACTION_COMMIT", "BAPI_TRANSACTION_ROLLBACK");
 
     // SAP roles, groups, profiles
-    private static final String AGR_NAME = "AGR_NAME";
+    static final String AGR_NAME = "AGR_NAME";
     public static final String ACTIVITYGROUPS = "ACTIVITYGROUPS";
     public static final String ACTIVITYGROUPS__ARG_NAME = ACTIVITYGROUPS + SEPARATOR + AGR_NAME;
 
@@ -138,6 +141,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
     private static final String WRNG_LOGON = "WRNG_LOGON";     // WRNG_LOGON - Password logon locked by incorrect logon attempts
 
     public static final String USERNAME = "USERNAME";
+    private static final String CACHE_RESULTS = "CACHE_RESULTS";
 
     // PASSWORD
     private static final String BAPIPWD = "BAPIPWD";
@@ -153,6 +157,19 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         readOnlyParams = this.configuration.getReadOnlyParams();
 
         baseAccountQuery = this.configuration.parseBaseAccountQuery();
+
+        warnAboutAssociationFields();
+    }
+
+    private void warnAboutAssociationFields() {
+        for (AssociationSpec spec : configuration.getAssociationSpecs().values()) {
+            if ("USER".equalsIgnoreCase(spec.getSourceClass()) && !spec.getWithFields().isEmpty()
+                    && !spec.isRoleAssignmentObject()) {
+                LOG.warn("Association {0}: midPoint cannot read users with the additional fields {1}. Remove the"
+                        + " ''with'' clause, it is only supported for {2}", spec.getName(), spec.getWithFields(),
+                        ACTIVITYGROUPS);
+            }
+        }
     }
 
     /**
@@ -268,6 +285,12 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         addAssociationAttributes(configuration.getAccountClassName(), objClassBuilder, true);
 
         builder.defineObjectClass(objClassBuilder.build());
+
+        for (AssociationSpec spec : configuration.getAssociationSpecs().values()) {
+            if (spec.isRoleAssignmentObject()) {
+                builder.defineObjectClass(RoleAssignmentObject.buildObjectClass(spec));
+            }
+        }
     }
 
     private void buildProfileObjectClass(SchemaBuilder builder) {
@@ -451,9 +474,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
             // find by NAME (or UID - same as name)
             if (query != null && query.byNameEquals() != null) {
 
-                JCoFunction function = destination.getRepository().getFunction("BAPI_USER_GET_DETAIL");
-                function.getImportParameterList().setValue(USERNAME, query.byNameEquals());
-                executeFunction(function);
+                JCoFunction function = readUserDetail(query.byNameEquals());
 
                 JCoFunction userLoginInfoFunc = runUserLoginInfoFunction(query.byNameEquals());
 
@@ -479,10 +500,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                         if (++count % 10 == 0) {
                             LOG.ok("processing " + count + "/" + userList.getNumRows());
                         }
-                        JCoFunction functionDetail = destination.getRepository().getFunction("BAPI_USER_GET_DETAIL");
-                        functionDetail.getImportParameterList().setValue(USERNAME, userList.getString(USERNAME));
-
-                        executeFunction(functionDetail);
+                        JCoFunction functionDetail = readUserDetail(userList.getString(USERNAME));
 
                         JCoFunction userLoginInfoFunc = runUserLoginInfoFunction(userList.getString(USERNAME));
 
@@ -529,10 +547,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                                 LOG.ok("processing " + handled + "/" + pageSize);
                             }
 
-                            JCoFunction functionDetail = destination.getRepository().getFunction("BAPI_USER_GET_DETAIL");
-                            functionDetail.getImportParameterList().setValue(USERNAME, userList.getString(USERNAME));
-
-                            executeFunction(functionDetail);
+                            JCoFunction functionDetail = readUserDetail(userList.getString(USERNAME));
 
                             JCoFunction userLoginInfoFunc = runUserLoginInfoFunction(userList.getString(USERNAME));
 
@@ -559,10 +574,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                             if (++count % 10 == 0) {
                                 LOG.ok("processing " + count + "/" + userList.getNumRows());
                             }
-                            JCoFunction functionDetail = destination.getRepository().getFunction("BAPI_USER_GET_DETAIL");
-                            functionDetail.getImportParameterList().setValue(USERNAME, userList.getString(USERNAME));
-
-                            executeFunction(functionDetail);
+                            JCoFunction functionDetail = readUserDetail(userList.getString(USERNAME));
 
                             JCoFunction userLoginInfoFunc = runUserLoginInfoFunction(userList.getString(USERNAME));
 
@@ -650,6 +662,25 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
             }
             exp.setValue("LOW", query.getValue());
         }
+    }
+
+    /**
+     * Reads a user with {@code BAPI_USER_GET_DETAIL}. SAP buffers the result by default, and drops the buffer
+     * only at the end of a call with buffering switched off. So every read has to switch it off, otherwise a
+     * read after a change could return the old data.
+     */
+    private JCoFunction readUserDetail(String userName) throws JCoException {
+        JCoFunction function = destination.getRepository().getFunction("BAPI_USER_GET_DETAIL");
+        if (function == null) {
+            throw new ConnectorException("BAPI_USER_GET_DETAIL not found in SAP.");
+        }
+        JCoParameterList parameters = function.getImportParameterList();
+        parameters.setValue(USERNAME, userName);
+        if (parameters.getListMetaData().hasField(CACHE_RESULTS)) {
+            parameters.setValue(CACHE_RESULTS, "");
+        }
+        executeFunction(function);
+        return function;
     }
 
     private JCoFunction runUserLoginInfoFunction(String userName) throws JCoException {
@@ -813,7 +844,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
      * declared) or an {@code <?xml?><item>...</item>} envelope listing the key + each {@code with}
      * field. Returns {@code null} for non-reference values or when the target identifier is missing.
      */
-    private static String translateReferenceToLegacyItem(Object val, AssociationSpec spec, String keyField) {
+    static String translateReferenceToLegacyItem(Object val, AssociationSpec spec, String keyField) {
         if (!(val instanceof ConnectorObjectReference)) {
             return null;
         }
@@ -822,8 +853,13 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         if (embedded == null) {
             return null;
         }
-        Attribute nameAttr = AttributeUtil.find(Name.NAME, embedded.getAttributes());
-        String keyValue = nameAttr == null ? null : AttributeUtil.getStringValue(nameAttr);
+        String keyValue;
+        if (spec.isRoleAssignmentObject()) {
+            keyValue = RoleAssignmentObject.getRoleName(embedded);
+        } else {
+            Attribute nameAttr = AttributeUtil.find(Name.NAME, embedded.getAttributes());
+            keyValue = nameAttr == null ? null : AttributeUtil.getStringValue(nameAttr);
+        }
         if (keyValue == null || keyValue.isEmpty()) {
             return null;
         }
@@ -849,7 +885,8 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         return xml.toString();
     }
 
-    private void addUserAssociationReferences(JCoFunction function, ConnectorObjectBuilder builder) {
+    private void addUserAssociationReferences(JCoFunction function, String userName,
+            ConnectorObjectBuilder builder) throws TransformerException {
         Map<String, AssociationSpec> specs = configuration.getAssociationSpecs();
         if (specs.isEmpty()) {
             return;
@@ -883,6 +920,10 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                 }
                 String keyValue = jcoTable.getString(keyField);
                 if (keyValue == null || keyValue.isEmpty()) {
+                    continue;
+                }
+                if (spec.isRoleAssignmentObject()) {
+                    refs.add(RoleAssignmentObject.toReference(userName, new Item(jcoTable), spec));
                     continue;
                 }
                 Set<Attribute> attrs = new LinkedHashSet<>();
@@ -945,7 +986,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         // Native associations: walk every <cfg:associations> entry whose source is USER and emit
         // one ConnectorObjectReference per row of the matching BAPI_USER_GET_DETAIL table parameter.
         // Coexists with the legacy XML/key attributes above when the association name doesn't collide.
-        addUserAssociationReferences(function, builder);
+        addUserAssociationReferences(function, userName, builder);
 
         if (userLoginInfoFunc != null) {
             JCoParameterList epl = userLoginInfoFunc.getExportParameterList();
@@ -984,54 +1025,79 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
 
     @Override
     public Uid create(ObjectClass objectClass, Set<Attribute> attributes, OperationOptions options) {
-        if (objectClass.is(configuration.getAccountClassName())) {    // __ACCOUNT__
-            boolean needRollback = false;
-            try {
-                if (configuration.getUseTransaction()) {
-                    JCoContext.begin(destination);
-                }
+        checkAccountClass(objectClass);
+        return write(() -> createUser(attributes));
+    }
 
-                Uid uid = createUser(attributes);
-
-                if (configuration.getUseTransaction()) {
-                    transactionCommit();
-                }
-
-                return uid;
-
-            } catch (ConnectorException ce) {
-                if (configuration.getUseTransaction()) {
-                    needRollback = true;
-                }
-                throw ce; // handled in framework
-            } catch (Exception e) {
-                if (configuration.getUseTransaction()) {
-                    needRollback = true;
-                }
-                // need to recreate
-                throw new ConnectorIOException(e.getMessage(), e);
-            } finally {
-                if (configuration.getUseTransaction()) {
-                    try {
-                        if (needRollback) {
-                            transactionRollback();
-                        }
-                    } catch (JCoException e) {
-                        LOG.warn(e, e.toString());
-                    }
-                    try {
-                        JCoContext.end(destination);
-                    } catch (JCoException e) {
-                        LOG.warn(e, e.toString());
-                    }
-                }
-            }
-        } else {
+    private void checkAccountClass(ObjectClass objectClass) {
+        if (!objectClass.is(configuration.getAccountClassName())) {
             throw new UnsupportedOperationException("Unsupported object class " + objectClass);
         }
     }
 
-    private Uid createUser(Set<Attribute> attributes) throws JCoException, ClassNotFoundException,
+    /** A change of a user, consisting of one or more BAPI calls. */
+    private interface UserWrite {
+        WriteResult execute() throws Exception;
+    }
+
+    /**
+     * @param uid   the changed user
+     * @param roles all direct role assignments sent to SAP, or {@code null} if they were not written
+     */
+    private record WriteResult(Uid uid, List<RoleAssignment> roles) {
+    }
+
+    /** Executes the change, in a transaction if configured, and checks the role assignments afterwards. */
+    private Uid write(UserWrite userWrite) {
+        WriteResult result = executeInTransaction(userWrite);
+        if (result.roles() != null) {
+            verifyRoleAssignments(result.uid().getUidValue(), result.roles());
+        }
+        return result.uid();
+    }
+
+    private WriteResult executeInTransaction(UserWrite userWrite) {
+        boolean useTransaction = configuration.getUseTransaction();
+        boolean needRollback = false;
+        try {
+            if (useTransaction) {
+                JCoContext.begin(destination);
+            }
+
+            WriteResult result = userWrite.execute();
+
+            if (useTransaction) {
+                transactionCommit();
+            }
+
+            return result;
+
+        } catch (ConnectorException ce) {
+            needRollback = useTransaction;
+            throw ce; // handled in framework
+        } catch (Exception e) {
+            needRollback = useTransaction;
+            // need to recreate
+            throw new ConnectorIOException(e.getMessage(), e);
+        } finally {
+            if (useTransaction) {
+                try {
+                    if (needRollback) {
+                        transactionRollback();
+                    }
+                } catch (JCoException e) {
+                    LOG.warn(e, e.toString());
+                }
+                try {
+                    JCoContext.end(destination);
+                } catch (JCoException e) {
+                    LOG.warn(e, e.toString());
+                }
+            }
+        }
+    }
+
+    private WriteResult createUser(Set<Attribute> attributes) throws JCoException, ClassNotFoundException,
             TransformerException {
         LOG.info("createUser attributes: {0}", attributes);
 
@@ -1066,7 +1132,8 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         LOG.info("Saved UserName: {0}, importParameterList: {1}, importParameterList: {2}", savedUserName, function.getImportParameterList().toXML(), function.getTableParameterList().toXML());
 
         // assign ACTIVITYGROUPS if needed
-        assignActivityGroups(attributes, userName);
+        List<RoleAssignment> roles =
+                assignActivityGroups(AccountDeltas.toRoleReplacement(attributes), userName);
 
         // assign PROFILES if needed
         assignProfiles(attributes, userName);
@@ -1074,7 +1141,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         // enable/disable/unlock user
         handleActivation(attributes, userName);
 
-        return new Uid(savedUserName);
+        return new WriteResult(new Uid(savedUserName), roles);
     }
 
     private boolean handlePassword(JCoFunction function, Set<Attribute> attributes, String userName, boolean updateUser, boolean updateNeeded) throws JCoException {
@@ -1419,60 +1486,38 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
 
     @Override
     public Uid update(ObjectClass objectClass, Uid uid, Set<Attribute> attributes, OperationOptions operationOptions) {
-        if (objectClass.is(configuration.getAccountClassName())) {
-            boolean needRollback = false;
-            try {
-                if (configuration.getUseTransaction()) {
-                    JCoContext.begin(destination);
-                }
-
-                Uid retUid = updateUser(uid, attributes);
-
-                if (configuration.getUseTransaction()) {
-                    transactionCommit();
-                }
-
-                return retUid;
-
-            } catch (ConnectorException ce) {
-                if (configuration.getUseTransaction()) {
-                    needRollback = true;
-                }
-                throw ce; // handled in framework
-            } catch (Exception e) {
-                if (configuration.getUseTransaction()) {
-                    needRollback = true;
-                }
-                // need to recreate
-                throw new ConnectorIOException(e.getMessage(), e);
-            } finally {
-                if (configuration.getUseTransaction()) {
-                    try {
-                        if (needRollback) {
-                            transactionRollback();
-                        }
-                    } catch (JCoException e) {
-                        LOG.warn(e, e.toString());
-                    }
-                    try {
-                        JCoContext.end(destination);
-                    } catch (JCoException e) {
-                        LOG.warn(e, e.toString());
-                    }
-                }
-            }
-        } else {
-            throw new UnsupportedOperationException("Unsupported object class " + objectClass);
-        }
+        checkAccountClass(objectClass);
+        return write(() -> {
+            // inbound native references become legacy multi-valued strings before any downstream code runs
+            Set<Attribute> legacyAttributes =
+                    translateAssociationAttributesToLegacy(attributes, configuration.getAssociationSpecs());
+            return updateUser(uid, legacyAttributes, AccountDeltas.toRoleReplacement(legacyAttributes));
+        });
     }
 
-    private Uid updateUser(Uid uid, Set<Attribute> attributes)
-            throws JCoException, ClassNotFoundException, TransformerException {
-        LOG.info("updateUser {0} attributes: {1}", uid, attributes);
+    /**
+     * Changes a user by deltas. Unlike {@link #update}, this tells which role assignments were added or removed,
+     * so all others can be kept exactly as they are in SAP.
+     */
+    @Override
+    public Set<AttributeDelta> updateDelta(ObjectClass objectClass, Uid uid, Set<AttributeDelta> modifications,
+            OperationOptions options) {
+        checkAccountClass(objectClass);
+        write(() -> {
+            AccountDeltas deltas = new AccountDeltas(modifications, configuration.getAssociationSpecs());
+            Set<Attribute> currentAttributes = deltas.needsCurrentAttributes()
+                    ? convertUserToConnectorObject(readUserDetail(uid.getUidValue()), null).getAttributes()
+                    : Set.of();
+            Set<Attribute> attributes = translateAssociationAttributesToLegacy(
+                    deltas.toAttributes(currentAttributes), configuration.getAssociationSpecs());
+            return updateUser(uid, attributes, deltas.roleChange());
+        });
+        return null; // no other attributes were changed as a side effect
+    }
 
-        // Same translation as createUser - inbound native references become legacy multi-valued
-        // strings before any downstream code runs.
-        attributes = translateAssociationAttributesToLegacy(attributes, configuration.getAssociationSpecs());
+    private WriteResult updateUser(Uid uid, Set<Attribute> attributes, Change roleChange)
+            throws JCoException, ClassNotFoundException, TransformerException {
+        LOG.info("updateUser {0} attributes: {1}, roles: {2}", uid, attributes, roleChange);
 
         JCoFunction function = destination.getRepository().getFunction("BAPI_USER_CHANGE");
         if (function == null)
@@ -1506,7 +1551,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         LOG.info("Changed? {0}, UserName: {1}, importParameterList: {2}, tableParameterList: {3}", (updateNeededCustom || updateNeededGeneric || updateNeededTable || updateNeededPassword), changedUserName, function.getImportParameterList().toXML(), function.getTableParameterList().toXML());
 
         // assign ACTIVITYGROUPS if needed
-        assignActivityGroups(attributes, userName);
+        List<RoleAssignment> roles = assignActivityGroups(roleChange, userName);
 
         // assign PROFILES if needed
         assignProfiles(attributes, userName);
@@ -1514,7 +1559,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         // enable/disable/unlock user
         handleActivation(attributes, userName);
 
-        return new Uid(changedUserName);
+        return new WriteResult(new Uid(changedUserName), roles);
     }
 
     private void handleActivation(Set<Attribute> attributes, String userName) throws JCoException {
@@ -1536,9 +1581,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                 enableOrDisableUser(true, userName);
             } else if (enable == null) {
                 // we need to read administrative status, enable account to unlock it and if old status was disabled, disable it
-                JCoFunction function = destination.getRepository().getFunction("BAPI_USER_GET_DETAIL");
-                function.getImportParameterList().setValue(USERNAME, userName);
-                executeFunction(function);
+                JCoFunction function = readUserDetail(userName);
 
                 boolean considerGlobalLock = configuration.getConsiderGlobalLock();
                 JCoStructure islocked = function.getExportParameterList().getStructure("ISLOCKED");
@@ -1568,30 +1611,20 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         executeFunction(functionLock);
     }
 
-    private void assignActivityGroups(Set<Attribute> attributes, String userName)
+    /**
+     * Changes the direct role assignments of a user and keeps all others as they are.
+     *
+     * @return all direct assignments sent to SAP, or {@code null} if nothing had to be written
+     */
+    private List<RoleAssignment> assignActivityGroups(Change change, String userName)
             throws JCoException, TransformerException {
-
-        Table activityGroups = null;
-        try {
-            activityGroups = new Table(attributes, ACTIVITYGROUPS);
-        } catch (Exception e) {
-            throw new InvalidAttributeValueException("Not parsable ACTIVITYGROUPS in attributes " + attributes + ", " + e, e);
+        if (change.isEmpty()) {
+            return null;
         }
-
-        if (!activityGroups.isUpdate()) {
-            return;
-        }
-
-        //load current activitygroups from sap to avoid resetting roles if merge config is enabled
-        Optional<Table> tableOldActivitygroups = Optional.empty();
-        if(configuration.getMergeAgrNameWithExistingAcitivitygroupsValue() == Boolean.TRUE){
-            JCoFunction functionDetail = destination.getRepository().getFunction("BAPI_USER_GET_DETAIL");
-            if (functionDetail == null)
-                throw new RuntimeException("BAPI_USER_GET_DETAIL not found in SAP.");
-
-            functionDetail.getImportParameterList().setValue(USERNAME, userName);
-            executeFunction(functionDetail);
-            tableOldActivitygroups = Optional.of(new Table(functionDetail.getTableParameterList().getTable(ACTIVITYGROUPS)));
+        Plan plan = RoleAssignmentPlanner.plan(readRoleAssignments(userName), change);
+        if (!plan.changed()) {
+            LOG.ok("Role assignments of user {0} are already as requested", userName);
+            return null;
         }
 
         JCoFunction functionAssign = destination.getRepository().getFunction("BAPI_USER_ACTGROUPS_ASSIGN");
@@ -1600,48 +1633,44 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
 
         functionAssign.getImportParameterList().setValue(USERNAME, userName);
         JCoTable activityGroupsTable = functionAssign.getTableParameterList().getTable(ACTIVITYGROUPS);
-
-        if (activityGroups.size() > 0) {
-            for (Item newItem : activityGroups.getValues()) {
-                Optional<Item> matchingOldValue = tableOldActivitygroups.map(Table::getValues)
-                                                                        .orElse(Collections.emptyList())
-                                                                        .stream()
-                                                                        .filter(item -> Objects.equals(
-                                                                                newItem.getByAttribute(AGR_NAME),
-                                                                                item.getByAttribute(AGR_NAME)))
-                                                                        .findFirst();
-                activityGroupsTable.appendRow();
-                activityGroupsTable.setValue(AGR_NAME, newItem.getByAttribute(AGR_NAME));
-                String fromDat = applyDeltaToItemAttribute(newItem, matchingOldValue, "FROM_DAT");
-                if (fromDat != null) {
-                    activityGroupsTable.setValue("FROM_DAT", fromDat);
-                }
-                String toDat = applyDeltaToItemAttribute(newItem, matchingOldValue,"TO_DAT");
-                if (toDat != null) {
-                    activityGroupsTable.setValue("TO_DAT", toDat);
-                }
-                String argText = applyDeltaToItemAttribute(newItem, matchingOldValue,"AGR_TEXT");
-                if (argText != null) {
-                    activityGroupsTable.setValue("AGR_TEXT", argText);
-                }
-                String orgFlag = applyDeltaToItemAttribute(newItem, matchingOldValue,"ORG_FLAG");
-                if (orgFlag != null) {
-                    activityGroupsTable.setValue("ORG_FLAG", orgFlag);
-                }
+        for (RoleAssignment assignment : plan.assignments()) {
+            activityGroupsTable.appendRow();
+            activityGroupsTable.setValue(AGR_NAME, assignment.role());
+            // SAP sets missing dates to today and 9999-12-31
+            if (assignment.from() != null) {
+                activityGroupsTable.setValue(RoleAssignmentObject.FROM_DAT, assignment.from());
+            }
+            if (assignment.to() != null) {
+                activityGroupsTable.setValue(RoleAssignmentObject.TO_DAT, assignment.to());
             }
         }
 
         executeFunction(functionAssign);
-        LOG.info("ACTGROUPS_ASSIGN modify {0}, TPL: {1}", activityGroups.isUpdate(), functionAssign.getTableParameterList().toXML());
+        LOG.info("ACTGROUPS_ASSIGN for user {0}: {1}", userName, plan.assignments());
+        return plan.assignments();
     }
 
-    private String applyDeltaToItemAttribute(Item newItem,Optional<Item> oldItem, String attributeName){
-        //if the item is an xml string it can provide all the values
-        //if not we need to rely on the old value to avoid an overwrite of the old values.
-        if(newItem.isXml()){
-            return newItem.getByAttribute(attributeName);
-        } else {
-            return oldItem.map(item -> item.getByAttribute(attributeName)).orElse(null);
+    /** Reads all role assignments of a user, always including the indirect ones. */
+    private List<RoleAssignment> readRoleAssignments(String userName) throws JCoException, TransformerException {
+        JCoTable rows = readUserDetail(userName).getTableParameterList().getTable(ACTIVITYGROUPS);
+        return new Table(rows).getValues().stream().map(RoleAssignment::of).toList();
+    }
+
+    /**
+     * Compares the stored role assignments with the ones sent. SAP reports assignments it did not change
+     * completely only as a warning, and does not lock the user between our read and write.
+     */
+    private void verifyRoleAssignments(String userName, List<RoleAssignment> expected) {
+        String difference;
+        try {
+            difference = RoleAssignmentPlanner.findDifference(expected, readRoleAssignments(userName));
+        } catch (JCoException | TransformerException e) {
+            LOG.warn(e, "Role assignments of user {0} were written, but could not be read again to check them", userName);
+            return;
+        }
+        if (difference != null) {
+            throw new ConnectorException("User " + userName + " has been changed in SAP, but the role assignments"
+                    + " are not as requested. " + difference);
         }
     }
 
@@ -1750,10 +1779,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                     LOG.ok("syncAccount: processing {0}. of {1} users, changed: {2}", count, userList.getNumRows(), changed);
                 }
                 String userName = userList.getString(USERNAME);
-                JCoFunction functionDetail = destination.getRepository().getFunction("BAPI_USER_GET_DETAIL");
-                functionDetail.getImportParameterList().setValue(USERNAME, userName);
-
-                executeFunction(functionDetail);
+                JCoFunction functionDetail = readUserDetail(userName);
 
                 JCoStructure lastmodifiedStructure = functionDetail.getExportParameterList().getStructure("LASTMODIFIED");
                 String modDate = lastmodifiedStructure.getString("MODDATE");

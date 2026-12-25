@@ -22,6 +22,7 @@ import org.identityconnectors.framework.common.objects.ObjectClass;
 import org.identityconnectors.framework.spi.ConfigurationProperty;
 
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Configuration for the SAP user-management ("SAP-UM") connector {@link SapConnector}: the shared connection
@@ -76,20 +77,8 @@ public class SapConfiguration extends AbstractSapConfiguration {
     private Boolean hideIndirectActivitygroups = false;
 
     /**
-     * Default config:
-     * Because the AGR_NAME field only stores AGR_NAMEs it has no information on the current from/to dates in the actual
-     * activitygroups XML field and changes to AGR_NAMES will simply overwrite everything in the SAP with empty from/to
-     * values.
-     * SAP generates the current date as a from date, so if you have a role change (AGR_NAME) on another date, every
-     * role in the SAP will be deleted and added again. All the information about the actual date of assignment will be lost.
-     * This can generate a lot of audit entries in the SAP.
-     *<br/>
-     * Enable this configuration to merge changes to AGR_NAME with the actual values inside ACTIVITYGROUPS in the SAP.
-     * The current state of the user will be loaded from SAP and the existing data will be used if nothing has been
-     * provided by midpoint. To propagate actual changes in the ACTIVITYGROUPS from/to fields the change algorithm will
-     * check if the attributes from the midpoint are xml attributes. If yes it will simply use those values because they
-     * have the best accuracy. If not it will use the current data from the SAP for those values.
-     *
+     * No longer has any effect. The dates of existing role assignments are now always kept when roles are
+     * changed. The property still exists so that existing resources can be loaded.
      */
     private Boolean mergeAgrNameWithExistingAcitivitygroupsValue = false;
 
@@ -139,6 +128,27 @@ public class SapConfiguration extends AbstractSapConfiguration {
         super.validate();
         checkParameterNames();
         parseBaseAccountQuery();
+        checkRoleAssignmentAssociations();
+    }
+
+    void checkRoleAssignmentAssociations() {
+        for (AssociationSpec association : getAssociationSpecs().values()) {
+            if (!association.isRoleAssignmentObject()) {
+                continue;
+            }
+            List<String> fields = association.getWithFields();
+            if (!fields.containsAll(RoleAssignmentObject.REQUIRED_FIELDS)
+                    || !RoleAssignmentObject.SUPPORTED_FIELDS.containsAll(fields)) {
+                throw new ConfigurationException("association '" + association.getName() + "': 'with' on "
+                        + association.getSourceField() + " needs FROM_DAT and TO_DAT, and optionally ORG_FLAG; got "
+                        + fields);
+            }
+            String className = association.getReferencedClass();
+            if (getTableNames().containsKey(className) || getFunctionModuleReadNames().containsKey(className)) {
+                throw new ConfigurationException("association '" + association.getName() + "' needs the object class '"
+                        + className + "', which is already defined as an alias");
+            }
+        }
     }
 
     public SapFilter parseBaseAccountQuery() {

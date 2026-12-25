@@ -88,6 +88,24 @@ public class AssociationSpec {
         return withFields;
     }
 
+    /** Whether this association starts at a role assignment of a user, with or without a {@code with} clause. */
+    boolean isRoleAssociation() {
+        return "USER".equalsIgnoreCase(sourceClass) && sourceField.startsWith(SapConnector.ACTIVITYGROUPS + ".");
+    }
+
+    /**
+     * Whether the values are role assignment objects with their own dates (see {@link RoleAssignmentObject})
+     * instead of plain references to the target class.
+     */
+    boolean isRoleAssignmentObject() {
+        return isRoleAssociation() && !withFields.isEmpty();
+    }
+
+    /** The object class the association attribute refers to. */
+    String getReferencedClass() {
+        return isRoleAssignmentObject() ? "USER_" + name : targetClass;
+    }
+
     @Override
     public String toString() {
         StringBuilder sb = new StringBuilder(name).append('[')
