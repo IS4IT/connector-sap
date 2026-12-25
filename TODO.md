@@ -2,9 +2,8 @@
 
 Target: midPoint 4.11.2 (ConnId 1.7.2.0). Retested on 2026-12-25 against a SAP test system.
 
-**Risk: do not let midPoint write role assignments through the native association on a system where
-roles are also assigned in SAP.** Adding one role resets the dates of all other assignments of that
-user and drops duplicate assignments. SAP reports success.
+Steps 1 to 4 are implemented and tested. What is still open is marked `[ ]`. How it works for users, including the limits,
+is described in `README.md`.
 
 ## Goal
 
@@ -13,7 +12,7 @@ assignments of the same role. Assignments made directly in SAP survive every wri
 
 Central User Administration (CUA) is out of scope.
 
-## Retest results
+## Retest results before the changes
 
 | Check | Result |
 | --- | --- |
@@ -37,68 +36,64 @@ twice, with overlapping periods (2026-01-01 to 2027-06-30 and 2026-06-01 to 2028
 
 "Merge option" is `mergeAgrNameWithExistingAcitivitygroupsValue` (default: off).
 
-## Changes to implement
+## Changes
 
 ### 1. Move to ConnId 1.7.2.0
 
-- [ ] Set `connId.version` in `pom.xml` to 1.7.2.0.
-- [ ] Build with JDK 21 or later. The ConnId 1.7.2.0 jars are Java 21 class files, so JDK 17 cannot compile against them.
+- [x] `connId.version` is 1.7.2.0, build with JDK 21 or later. midPoint 4.10 is no longer supported.
 
 ### 2. Represent an assignment as an object with its own fields
 
-- [ ] Return each `ACTIVITYGROUPS` row as an `EmbeddedObject` with `FROM_DAT`, `TO_DAT`, `ORG_FLAG` and a
-      reference to the role. Today `addUserAssociationReferences` puts the dates on the role reference, which
-      midPoint rejects because the role class has no such attributes.
-- [ ] Publish the matching object class in the schema.
-- [ ] Identify an assignment by user, role, from date and to date, not by role name alone.
-- [ ] Accept the same structure on create and update (`translateAssociationAttributesToLegacy`).
-- [ ] Until this works, reject or clearly warn about a `with` clause on `ACTIVITYGROUPS`: it makes users
-      unreadable in midPoint.
+- [x] An association on `ACTIVITYGROUPS` with `FROM_DAT` and `TO_DAT` returns each row as an object of the class
+      `USER_<NAME>`, with a reference to the role. Its identity is user, role, from date and to date.
+- [x] It is a reference to a full object instead of an `EmbeddedObject`: midPoint 4.11.2 does not link the role inside an
+      `EmbeddedObject` to its shadow, so a mapping could not find the midPoint role.
+- [x] Create and update accept the same structure. A `with` clause without both dates is rejected.
 
 ### 3. Write without damaging other assignments
 
-`BAPI_USER_ACTGROUPS_ASSIGN` always replaces the complete list. `assignActivityGroups` therefore has to
-rebuild that list correctly.
-
-- [ ] Implement `UpdateDeltaOp` for users, so that the connector receives added and removed assignments instead
-      of the complete list. Keep the behaviour of the other user attributes unchanged.
-- [ ] Read the current rows right before writing, apply only the requested change and write all other rows back
-      unchanged, including dates and duplicates.
-- [ ] Never fill in missing dates silently for an assignment that already exists.
-- [ ] Match by role and dates in the merge option. Today `findFirst()` compares `AGR_NAME` only.
-- [ ] Treat indirect assignments (`ORG_FLAG` set) as read-only. Check what SAP does with them when they are
-      missing from or included in the written list, also with `hideIndirectActivitygroups` on.
-- [ ] Read the assignments again after writing and report an error if they differ from the expected result.
-      A small window for concurrent changes in SAP remains; document it.
+- [x] `UpdateDeltaOp` for users. Only the requested change is applied to the rows read right before writing.
+- [x] Dates of existing assignments are never filled in or changed. Matching uses role and dates.
+- [x] Read again after writing and report differences.
+- [x] The merge option `mergeAgrNameWithExistingAcitivitygroupsValue` has no effect any more.
+- [x] Indirect assignments (`ORG_FLAG` set) are never sent. According to its source (release 700), SAP keeps HR
+      assignments that are missing from the list.
+- [ ] Confirm the same for roles from **composite roles**. This needs a composite role in the test system.
+- [ ] Test live with an HR assignment. This needs a user with a role assigned through HR.
 
 ### 4. Live sync
 
-- [ ] Document that `syncUser` reports created and changed users, but not deleted ones. A daily reconciliation
-      task is needed in addition.
+- [x] Documented: `syncUser` does not report deleted users, so a daily reconciliation is needed as well.
 
 ### 5. Tests
 
-- [ ] Overlapping assignments of the same role: read, add, change dates, remove one of them.
-- [ ] Adding or removing one role leaves all other assignments and their dates unchanged.
-- [ ] Indirect assignments survive a write.
-- [ ] Live sync after a change to role assignments only.
-- [ ] The same cases through midPoint, on a resource in lifecycle state `active`.
+- [x] Connector (`SapRoleAssignmentLiveTest`) and midPoint (`SapRoleAssignmentResourceLiveTest`, resource `active`):
+      overlapping, expired, future and open-ended assignments; add, change dates, remove; all others stay unchanged.
+- [x] Live sync after a change to role assignments only.
 - [ ] Run `SapHCMWriteLiveTest` with a person released for testing.
 
 ### 6. Docker test rig
 
-- [ ] Set `MP_VER` to `4.11.2-ubuntu` in `docker/.env` and in the default of `docker/docker-compose.yml`. The
-      plain `4.11.2` tag is Alpine-based, and the native SAP JCo library needs glibc.
-- [ ] Make the files copied by `docker/deploy-connector.sh` readable for UID 1000. midPoint 4.11 runs as that
-      user and otherwise skips the resource templates with "Permission denied". The live tests are then skipped,
-      not failed.
-- [ ] Document that `docker/connector-template.xml` has the lifecycle state `proposed`. Resources that inherit it
-      accept changes without writing them to SAP. Set `active` in the concrete resource to test writing.
-- [ ] Document that the default expression profiles of 4.11 block `associationTargetSearch` in users and roles.
+- [x] Default `4.11.2-ubuntu` in `docker/docker-compose.yml`, readable files for UID 1000, documentation.
+- [ ] Set `MP_VER` to `4.11.2-ubuntu` in `docker/.env`.
 
-## To decide
+## Decided: native association
 
-- [ ] Native association or attribute? midPoint 4.11.2 still marks associations with their own data as
-      experimental. Test reading and writing them once step 2 is done.
-- [ ] If they are not reliable enough, use the `ACTIVITYGROUPS` attribute, which already carries all fields, and
-      build assignments with validity in mappings. This is untested. Step 3 is needed either way.
+The native association works in both directions in midPoint 4.11.2. The example in `src/test/resources/midpoint/` works
+around these limits. Check them again with every new midPoint version:
+
+| Limit in 4.11.2 | Workaround |
+| --- | --- |
+| A date changed in midPoint adds the new assignment but leaves the old one in SAP | The outbound target set covers the assignments that midPoint knows |
+| midPoint does not read SAP before an ordinary change, so the target set `all` would delete assignments made in SAP | `assignment/identifier` stores role and dates as they are in SAP; only these are in the target set |
+| An assignment does not correlate if one correlation item is empty, and only one correlator works | Correlate by role and start date only; the start date is mandatory |
+| A second assignment of the same role counts as `matchedIndirectly` | Reaction for this situation; causes problems with business roles, see `README.md` |
+| Attributes of the assignment object are not cached by default | Caching scope `all` for attributes |
+
+- [ ] Decide whether SAP roles will be assigned directly, through business roles, or both. Both at the same time, with
+      several assignments of the same role, is not solved.
+
+## Also found
+
+- [ ] A user search fails with `UnknownUidException` if a user is deleted in SAP while the search runs. This was already the
+      case before these changes.

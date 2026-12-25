@@ -23,7 +23,8 @@ mvn test -Dtest=SapTableParsingTest          # one test class
 mvn test -Dtest=SapTableParsingTest#methodName   # one test method
 ```
 
-- **Java 17**, Maven, parent `com.evolveum.polygon:connector-parent:1.5.2.0`.
+- **Java 21**, Maven, parent `com.evolveum.polygon:connector-parent:1.5.2.0`, ConnId 1.7.2.0. The bundle needs midPoint 4.11
+  or later. The ConnId jars are Java 21 class files, so run Maven with `JAVA_HOME` on JDK 21 or later.
 - **SAP JCo is not on Maven Central and is not redistributable.** It is a `provided` dependency
   (midPoint ships it at runtime). Before the first build, install the JCo jar into the local Maven
   repo, e.g.:
@@ -42,6 +43,9 @@ mvn test -Dtest=SapTableParsingTest#methodName   # one test method
   `test.properties.example`; **git-ignored**, holds credentials). When that file is missing or the
   target is unreachable, those tests **skip** (`assumeTrue`/`SkipException`), so `mvn test` stays green
   without infrastructure.
+- **Do not run `TestClient` together with live tests that create users** (`SapAssociationLiveTest`,
+  `SapRoleAssignmentLiveTest`, `SapRoleAssignmentResourceLiveTest`): a user search fails if a user is deleted while it runs.
+- **`mvn test` also runs `SapHCMWriteLiveTest`**, which changes an existing HR person if it is configured.
 
 ## Architecture
 
@@ -62,7 +66,8 @@ The bundle ships **three** ConnId connectors that share a common base (the `conn
   so a subclass's classes win over table/FM aliases. `schema()` uses `new SchemaBuilder(getClass())` so
   each concrete connector reports its own SPI ops.
 - **`SapConnector`** (`@ConnectorClass`, FQN unchanged) — the SAP user-management ("SAP-UM") connector:
-  `extends AbstractSapConnector<SapConfiguration> implements CreateOp, DeleteOp, UpdateOp`. Adds the
+  `extends AbstractSapConnector<SapConfiguration> implements CreateOp, DeleteOp, UpdateOp,
+  UpdateDeltaOp`. Adds the
   Account/`PROFILE` object classes and all `BAPI_USER_*` account create/update/delete/sync/password/
   role logic by overriding the hooks.
 - **`SapGenericConnector`** (`@ConnectorClass`) — a **read-only** connector:
@@ -137,10 +142,11 @@ that Javadoc is the spec and the `*ParsingTest` classes are the guard:
   `planFunctionModuleTable` hook (flat & read-only by default; the HCM connector pivots `PA0105` — see
   below). The shared row-grouping for a table lives in `AbstractSapConnector.collectTableAttributes`
   (unit-tested in `SapHCMTranslationTest`).
-- **`associations`** — native ConnId 1.6 `ConnectorObjectReference` associations:
+- **`associations`** — native ConnId `ConnectorObjectReference` associations:
   `<srcClass>.<srcField> -> <tgtClass>.<tgtField> as <NAME> [with <fields>...]`.
   Empty (default) keeps the legacy behaviour where roles/profiles/groups are only multi-valued
   XML/key string attributes; each line adds a native reference attribute on top.
+  On `USER.ACTIVITYGROUPS`, `with FROM_DAT, TO_DAT` makes each value an object of its own; see "SAP role assignments".
 - **`tableParameterNames`** — which `BAPI_USER_*` table parameters (`PROFILES`, `ACTIVITYGROUPS`,
   `GROUPS`, …) are surfaced as multi-valued account attributes; values are restricted to
   `SapConnector.TABLETYPE_PARAMETER_LIST`.
@@ -148,6 +154,22 @@ that Javadoc is the spec and the `*ParsingTest` classes are the guard:
 **Supporting classes:** `SapFilter` + `SapBasicFilterTranslator` / `SapAccountFilterTranslator`
 (filter translation), `Table` / `Item` / `TableColumnDefinition` / `ReadTableStructure` /
 `SubTableMetadata` / `AssociationSpec` / `FmTablePlan` (parsed metadata + row marshalling).
+
+### SAP role assignments (`SapConnector`)
+
+`BAPI_USER_ACTGROUPS_ASSIGN` always replaces the complete list of a user, so every role change goes through one path:
+
+- **`AccountDeltas`** splits the deltas of `updateDelta` into role changes and other attributes. midPoint uses
+  `UpdateDeltaOp` for all user attributes; `UpdateOp` stays for other callers and uses the same write path.
+- **`RoleAssignmentPlanner`** (no JCo, unit-tested) applies the change to the rows just read from SAP and returns the
+  complete list. An assignment (`RoleAssignment`) is identified by role + from + to. Rows with `ORG_FLAG` are never sent.
+- After the commit, the connector reads the rows again and fails if they differ from the plan.
+- Every `BAPI_USER_GET_DETAIL` call must send a blank `CACHE_RESULTS` (`readUserDetail`), otherwise SAP returns old data.
+- **`RoleAssignmentObject`** builds the embedded class `USER_<NAME>` for an association with dates. Its UID is
+  `user|role|from|to`. It is a `ConnectorObjectReference` to a full object, not an `EmbeddedObject`: midPoint 4.11.2 does
+  not link the role inside an `EmbeddedObject` to its shadow.
+- `src/test/resources/midpoint/` holds the midPoint configuration for both directions. It works around several limits of
+  4.11.2, so read the `documentation` elements before changing a mapping. Limits for users are in `README.md`.
 
 ### SAP HCM specifics (`SapHCMConnector`)
 
