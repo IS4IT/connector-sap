@@ -94,8 +94,12 @@ around these limits. Check them again with every new midPoint version:
 | A second assignment of the same role counts as `matchedIndirectly` | Reaction for this situation; causes problems with business roles, see `README.md` |
 | Attributes of the assignment object are not cached by default | Caching scope `all` for attributes |
 
-- [ ] Decide whether SAP roles will be assigned directly, through business roles, or both. Both at the same time, with
-      several assignments of the same role, is not solved.
+Decided: SAP roles can be assigned directly, through business roles, or both. This depends on the customer, so all three
+have to work.
+
+- [ ] Support direct assignments and business roles at the same time, with several assignments of the same role. The example
+      does not solve this yet: with the reaction `matchedIndirectly`, the user keeps a role after the business role is
+      removed.
 
 ## Also found
 
