@@ -98,6 +98,11 @@ public class SapResourceLiveTest {
 
     @BeforeAll
     static void setUp() {
+        connectToRig(true);
+    }
+
+    /** @param purge removes the resources that a previous run of this class left for inspection */
+    static void connectToRig(boolean purge) {
         Properties p = loadProperties("test.properties");
         String url = prop(p, "midpoint.url", "http://localhost:11080/midpoint");
         String user = prop(p, "midpoint.user", "administrator");
@@ -120,7 +125,9 @@ public class SapResourceLiveTest {
         }
         // Clean up resources from a PREVIOUS run now, at the start. We deliberately do NOT delete them
         // afterwards, so the resources this run creates stay in midPoint for manual inspection/testing.
-        purgeTestResources();
+        if (purge) {
+            purgeTestResources();
+        }
         // Second step: confirm SAP itself answers through the connector before declaring the rig available.
         rigAvailable = sapReachableViaTemplate();
         if (!rigAvailable) {

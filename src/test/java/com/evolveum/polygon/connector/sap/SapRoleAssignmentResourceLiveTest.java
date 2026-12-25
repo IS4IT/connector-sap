@@ -69,8 +69,9 @@ public class SapRoleAssignmentResourceLiveTest {
     @BeforeAll
     static void prepareMidPoint() throws Exception {
         SapAssociationLiveTest.loadProps();
-        SapResourceLiveTest.setUp();
-        rigAvailable = SapAssociationLiveTest.isSapReachable() && SapResourceLiveTest.isRigAvailable();
+        SapResourceLiveTest.connectToRig(false);
+        rigAvailable = SapAssociationLiveTest.isSapReachable() && SapResourceLiveTest.isRigAvailable()
+                && isMidPoint411OrLater();
         if (!rigAvailable) {
             return;
         }
@@ -107,7 +108,7 @@ public class SapRoleAssignmentResourceLiveTest {
 
     @BeforeEach
     void createSapUser() {
-        assumeTrue(rigAvailable, "midPoint test rig or SAP not available - skipping");
+        assumeTrue(rigAvailable, "midPoint 4.11 test rig or SAP not available - skipping");
         sap = connect();
         uid = SapAssociationLiveTest.createBareUser(sap, USER_NAME);
     }
@@ -349,6 +350,17 @@ public class SapRoleAssignmentResourceLiveTest {
                 + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">"
                 + "<itemDelta><t:modificationType>" + type + "</t:modificationType><t:path>c:" + path.replace("/", "/c:") + "</t:path>"
                 + value + "</itemDelta></objectModification>"));
+    }
+
+    /** The example configuration uses MEL scripts, which midPoint 4.10 does not know. */
+    private static boolean isMidPoint411OrLater() throws Exception {
+        HttpResponse<String> response = send("GET", "/nodes", null);
+        assertEquals(200, response.statusCode(), response.body());
+        String version = SapResourceLiveTest.xpathString(SapResourceLiveTest.parse(response.body()),
+                "string(//*[local-name()='build']/*[local-name()='version'])");
+        String[] parts = version.split("[.-]");
+        int major = Integer.parseInt(parts[0]);
+        return major > 4 || major == 4 && Integer.parseInt(parts[1]) >= 11;
     }
 
     // --- REST helpers ----------------------------------------------------------------------------
