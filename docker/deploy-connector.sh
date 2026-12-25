@@ -100,6 +100,13 @@ PROPS_HCM="${PROJECT_DIR}/src/test/resources/test_hcm.properties"
 TARGET_POST_INITIAL=/opt/midpoint/var/post-initial-objects
 CONFIG_TOKEN='@SAP_CONFIG_PROPERTIES@'   # marker in a template where generated props go
 
+# docker cp keeps the host's numeric owner and mode, but midPoint 4.11+ runs as UID 1000. Hand the
+# file over to that user instead of making it world-readable: a rendered resource holds the SAP
+# password in clear text.
+own_by_midpoint() {
+    docker exec -u 0 "${CONTAINER}" chown 1000:1000 "$@"
+}
+
 trim() { local s=$1; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"; printf '%s' "$s"; }
 xml_escape() { local s=$1; s=${s//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; printf '%s' "$s"; }
 
@@ -172,6 +179,7 @@ render_resource() {
     echo "==> Deploying ${label} resource into ${TARGET_POST_INITIAL} (${#have[@]} cfg properties from $(basename "${props}"))"
     docker exec "${CONTAINER}" sh -c "mkdir -p '${TARGET_POST_INITIAL}'"
     docker cp "${tmp_render}" "${CONTAINER}:${TARGET_POST_INITIAL}/${out_file}"
+    own_by_midpoint "${TARGET_POST_INITIAL}/${out_file}"
     rm -f "${tmp_render}"
 }
 

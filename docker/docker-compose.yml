@@ -5,7 +5,8 @@
 # Adapted from ../midpoint-lcm/docker/docker-compose.yml (itself from
 # Evolveum/midpoint-docker). Differences for this connector:
 #   - versions and the GUI host port are pinned in .env:
-#       MP_VER   midPoint image tag
+#       MP_VER   midPoint image tag; use an -ubuntu tag, the plain tags are Alpine-based
+#                and the native SAP JCo library needs glibc
 #       PG_VER   PostgreSQL major version (the lcm rig hard-coded 16; here 17)
 #       MP_PORT  host port for the GUI (container is always 8080)
 #   - the SAP connector bundle is deployed into $MIDPOINT_HOME/icf-connectors/
@@ -50,7 +51,7 @@ services:
       retries: 20
 
   data_init:
-    image: evolveum/midpoint:${MP_VER:-4.10.3}
+    image: evolveum/midpoint:${MP_VER:-4.11.2-ubuntu}
     command: >
       bash -c "
       cd /opt/midpoint ;
@@ -77,7 +78,7 @@ services:
       - mp_home:/opt/midpoint/var
 
   mp_server:
-    image: evolveum/midpoint:${MP_VER:-4.10.3}
+    image: evolveum/midpoint:${MP_VER:-4.11.2-ubuntu}
     depends_on:
       data_init:
         condition: service_completed_successfully

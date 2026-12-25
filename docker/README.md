@@ -26,6 +26,21 @@ without port clashes.
 Versions and the GUI port are pinned in `docker/.env`: `MP_VER` (midPoint image tag),
 `PG_VER` (PostgreSQL major version), `MP_PORT` (GUI host port).
 
+Use an `-ubuntu` image tag for `MP_VER` (e.g. `4.11.2-ubuntu`). The plain tags are Alpine-based, and the
+native SAP JCo library needs glibc.
+
+midPoint 4.11 changes the repository schema. The rig does not upgrade an existing database, so after moving
+from 4.10 to 4.11 start with empty volumes (`down -v`, which deletes all rig data).
+
+To keep the data of an existing rig, start the other version as a separate project with its own volumes. Stop the first
+rig before, because both use the same GUI port:
+
+```bash
+export COMPOSE_PROJECT_NAME=connector_sap_411 MP_VER=4.11.2-ubuntu   # also used by deploy-connector.sh
+docker compose -f docker/docker-compose.yml up -d
+docker/deploy-connector.sh
+```
+
 ## SAP JCo (required for the connector to load)
 
 The connector bundle depends on SAP JCo, which is licensed and not redistributable, so
@@ -83,6 +98,24 @@ If the template OID already exists in the repository, a re-import may be skipped
 changing `test.properties` either delete the resource template in midPoint and run the deploy
 again, or `down -v` for a clean slate.
 
+### Testing writes: lifecycle state
+
+The templates have the lifecycle state `proposed`, and resources that inherit it accept changes **without
+writing them to SAP**. To test provisioning, set the state in the concrete resource:
+
+```xml
+<lifecycleState>active</lifecycleState>
+```
+
+### Expressions in midPoint 4.11
+
+- Groovy, JavaScript, Python and full Velocity are disabled in new installations
+  (`safeScriptingLanguagesOnly` in `config.xml`). Use MEL in mappings. `lcm-delimited-value-library.xml`
+  is written in Groovy and does not run unless this setting is changed.
+- The default expression profiles block `associationTargetSearch`, `associationFromLink`,
+  `shadowOwnerReferenceSearch` and similar evaluators in users and roles. Define such mappings in the
+  resource, whose profile allows them.
+
 ## Live tests (`SapResourceLiveTest`)
 
 `mvn test` runs `SapResourceLiveTest`, which drives this rig over REST: each test creates one
@@ -91,6 +124,11 @@ behaviour. Cleanup happens at the **start** of a run, not the end — a run purg
 `zz-test-sap-*` resources left by the previous run and then **leaves its own**, so after `mvn test`
 you can inspect and test them in the GUI. They are removed on the next run. The deployed template
 (`SAPUM-J11`) and everything else are left untouched.
+
+`SapRoleAssignmentResourceLiveTest` checks role assignments with validity dates in both directions. It **writes to SAP**:
+it creates and deletes the user `ZZTEST_MPROL`. It also needs a reachable SAP system.
+
+After a deploy, wait until the server is `healthy`. Until then the tests are skipped, not failed.
 
 The tests need the rig running with the connector + JCo + template deployed (run `up -d` then
 `deploy-connector.sh` once); when midPoint is unreachable they are skipped, so `mvn test` stays
