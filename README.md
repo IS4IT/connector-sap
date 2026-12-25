@@ -2,7 +2,8 @@
 
 See https://docs.evolveum.com/connectors/connectors/com.evolveum.polygon.connector.sap.SapConnector/
 
-Requires midPoint 4.11 or later (ConnId 1.7.2.0, Java 21).
+Requires midPoint 4.10 or later and Java 21 (ConnId 1.6.0.0). The role assignments described below were tested with
+midPoint 4.11 only.
 
 ## Role assignments with validity dates
 

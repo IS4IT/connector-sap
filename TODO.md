@@ -38,9 +38,10 @@ twice, with overlapping periods (2026-01-01 to 2027-06-30 and 2026-06-01 to 2028
 
 ## Changes
 
-### 1. Move to ConnId 1.7.2.0
+### 1. ConnId and Java version
 
-- [x] `connId.version` is 1.7.2.0, build with JDK 21 or later. midPoint 4.10 is no longer supported.
+- [x] `connId.version` stays at 1.6.0.0. Nothing from the 1.7 API is needed, and the same bundle runs in midPoint 4.10
+      and 4.11. The build target is Java 21.
 
 ### 2. Represent an assignment as an object with its own fields
 
@@ -75,7 +76,7 @@ twice, with overlapping periods (2026-01-01 to 2027-06-30 and 2026-06-01 to 2028
 ### 6. Docker test rig
 
 - [x] Default `4.11.2-ubuntu` in `docker/docker-compose.yml`, readable files for UID 1000, documentation.
-- [ ] Set `MP_VER` to `4.11.2-ubuntu` in `docker/.env`.
+- [x] The rig runs midPoint 4.10 and 4.11, each with its own data.
 
 ## Decided: native association
 

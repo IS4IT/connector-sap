@@ -23,8 +23,9 @@ mvn test -Dtest=SapTableParsingTest          # one test class
 mvn test -Dtest=SapTableParsingTest#methodName   # one test method
 ```
 
-- **Java 21**, Maven, parent `com.evolveum.polygon:connector-parent:1.5.2.0`, ConnId 1.7.2.0. The bundle needs midPoint 4.11
-  or later. The ConnId jars are Java 21 class files, so run Maven with `JAVA_HOME` on JDK 21 or later.
+- **Java 21**, Maven, parent `com.evolveum.polygon:connector-parent:1.5.2.0`, ConnId 1.6.0.0. The same bundle
+  runs in midPoint 4.10 and 4.11. Do not raise `connId.version`: 4.10 does not load a bundle built with a newer ConnId.
+  Run Maven with `JAVA_HOME` on JDK 21 or later.
 - **SAP JCo is not on Maven Central and is not redistributable.** It is a `provided` dependency
   (midPoint ships it at runtime). Before the first build, install the JCo jar into the local Maven
   repo, e.g.:
@@ -223,7 +224,8 @@ docker compose -f docker/docker-compose.yml up -d   # start midPoint + DB
 docker/deploy-connector.sh                          # mvn package + docker cp bundle/JCo + refresh connectors + restart
 ```
 
-- Versions and the GUI host port are pinned in `docker/.env` (`MP_VER`, `PG_VER`, `MP_PORT`).
+- `MP_VER`, `PG_VER` (complete image tags) and `MP_PORT` can be set in `docker/.env` or in the shell. Each `MP_VER` has its
+  own volumes, so 4.10 and 4.11 can be tested in turn.
 - **JCo for the container is the Linux build** and must be dropped into `docker/jco/`
   (`sapjco3.jar` + `libsapjco3.so`, both git-ignored). Without it midPoint starts but the connector
   cannot instantiate.
