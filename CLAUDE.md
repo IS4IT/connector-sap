@@ -172,7 +172,8 @@ that Javadoc is the spec and the `*ParsingTest` classes are the guard:
   `user|role|from|to`. It is a `ConnectorObjectReference` to a full object, not an `EmbeddedObject`: midPoint 4.11.2 does
   not link the role inside an `EmbeddedObject` to its shadow.
 - `src/test/resources/midpoint/` holds the midPoint configuration for both directions. It works around several limits of
-  4.11.2, so read the `documentation` elements before changing a mapping. Limits for users are in `README.md`.
+  4.11.2, so read the `documentation` elements before changing a mapping. `role-assignments-library.xml` tells assignments
+  from business roles and direct ones apart; import it before the resource. Limits for users are in `README.md`.
 
 ### SAP HCM specifics (`SapHCMConnector`)
 

@@ -1,0 +1,81 @@
+<!--
+  Copyright (c) 2026 IS4IT
+
+  Used by role-assignments-resource.xml. SAP does not record why a user has a role, so this has to be worked out from the
+  assignments in midPoint.
+-->
+<functionLibrary xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+                 xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                 oid="5a900000-0000-4000-8000-000000000005">
+    <name>sapRoleAssignments</name>
+    <function>
+        <name>origin</name>
+        <documentation>
+            Tells where a role assignment in SAP comes from. Its uid is "user|role|from|to".
+
+            businessRole  The user has a business role with exactly these dates that includes the SAP role, directly or
+                          through up to two other roles.
+            added         The user has the SAP role already, but not from this assignment: it was added in SAP.
+            other         Everything else: a direct assignment that midPoint knows, or a role that is new to the user.
+
+            The user is read from the repository, so the answer refers to the time before the current change. This is
+            intended: when a business role is removed, its assignment in SAP still has to be recognized.
+        </documentation>
+        <parameter>
+            <name>uid</name>
+            <type>xsd:string</type>
+        </parameter>
+        <parameter>
+            <name>resourceOid</name>
+            <type>xsd:string</type>
+        </parameter>
+        <returnType>xsd:string</returnType>
+        <script>
+            <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+            <code>
+                cel.bind(row, uid.split('|'),
+                cel.bind(users, midpoint.searchObjects('UserType',
+                        'linkRef/@ matches (name = "' + row[0] + '" and resourceRef matches (oid = "' + resourceOid + '"))'),
+                cel.bind(sapRole, midpoint.searchObjects('RoleType',
+                        'linkRef/@ matches (name = "' + row[1] + '" and resourceRef matches (oid = "' + resourceOid + '"))')
+                        .map(role, role.oid),
+                cel.bind(sameStart, users.map(user, user.assignment.filter(a, isPresent(a.targetRef)
+                        &amp;&amp; isPresent(a.activation) &amp;&amp; isPresent(a.activation.validFrom)
+                        &amp;&amp; a.activation.validFrom.strftime('%Y-%m-%d') == row[2])),
+                cel.bind(sameDates, sameStart.map(assignments, assignments.filter(a, !(a.targetRef.oid in sapRole)
+                        &amp;&amp; (isPresent(a.activation.validTo) ? a.activation.validTo.strftime('%Y-%m-%d') : '9999-12-31') == row[3])),
+                sapRole.size() > 0 &amp;&amp; sameDates.exists(assignments, assignments.size() > 0)
+                    &amp;&amp; cel.bind(level1, sapRoleAssignments.rolesIncluding(sapRole.join(',')),
+                       cel.bind(level2, sapRoleAssignments.rolesIncluding(level1),
+                       cel.bind(level3, sapRoleAssignments.rolesIncluding(level2),
+                       sameDates.exists(assignments, assignments.exists(a,
+                               (level1 + ',' + level2 + ',' + level3).contains(a.targetRef.oid))))))
+                    ? 'businessRole'
+                    : (sapRole.exists(oid, users.exists(user, user.roleMembershipRef.exists(ref, ref.oid == oid))
+                            &amp;&amp; !sameStart.exists(assignments, assignments.exists(a, a.targetRef.oid == oid)))
+                        ? 'added'
+                        : 'other')
+                )))))
+            </code>
+        </script>
+    </function>
+    <function>
+        <name>rolesIncluding</name>
+        <documentation>OIDs of the roles, orgs and services with an inducement of one of the given roles, separated by commas</documentation>
+        <parameter>
+            <name>oids</name>
+            <type>xsd:string</type>
+        </parameter>
+        <returnType>xsd:string</returnType>
+        <script>
+            <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+            <code>
+                oids == ''
+                    ? ''
+                    : midpoint.searchObjects('AbstractRoleType',
+                            'inducement/targetRef matches (oid = ("' + oids.split(',').join('", "') + '"))')
+                            .map(role, role.oid).join(',')
+            </code>
+        </script>
+    </function>
+</functionLibrary>

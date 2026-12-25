@@ -91,15 +91,15 @@ around these limits. Check them again with every new midPoint version:
 | A date changed in midPoint adds the new assignment but leaves the old one in SAP | The outbound target set covers the assignments that midPoint knows |
 | midPoint does not read SAP before an ordinary change, so the target set `all` would delete assignments made in SAP | `assignment/identifier` stores role and dates as they are in SAP; only these are in the target set |
 | An assignment does not correlate if one correlation item is empty, and only one correlator works | Correlate by role and start date only; the start date is mandatory |
-| A second assignment of the same role counts as `matchedIndirectly` | Reaction for this situation; causes problems with business roles, see `README.md` |
+| A second assignment of the same role counts as `matchedIndirectly` | A function library finds out where the assignment comes from, and the correlation uses another reference for the special cases |
+| Reactions for associations cannot have a condition, so midPoint cannot tell business roles from assignments made in SAP | Same workaround; a condition in midPoint would make it unnecessary |
 | Attributes of the assignment object are not cached by default | Caching scope `all` for attributes |
 
 Decided: SAP roles can be assigned directly, through business roles, or both. This depends on the customer, so all three
 have to work.
 
-- [ ] Support direct assignments and business roles at the same time, with several assignments of the same role. The example
-      does not solve this yet: with the reaction `matchedIndirectly`, the user keeps a role after the business role is
-      removed.
+- [x] Direct assignments and business roles at the same time, with several assignments of the same role. Tested with
+      nested and several business roles, changed dates, and roles added or removed in SAP. Limits are in `README.md`.
 
 ## Also found
 

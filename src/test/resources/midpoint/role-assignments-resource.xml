@@ -101,7 +101,7 @@
                         <name>role-assignment-outbound</name>
                         <documentation>
                             The target set tells midPoint which assignments it may remove from SAP: only those it knows
-                            from its own assignments. Without it, a changed date would leave the assignment with the
+                            from its own assignments, and those from a business role of the user. Without it, a changed date would leave the assignment with the
                             old dates in SAP. With the set "all", midPoint would also remove assignments that were
                             added in SAP after the last import.
                         </documentation>
@@ -152,7 +152,10 @@
                                 <condition>
                                     <script>
                                         <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
-                                        <code>focus.assignment.exists(a, isPresent(a.identifier) &amp;&amp; input.attributes.uid.endsWith('|' + a.identifier))</code>
+                                        <code>
+                                            focus.assignment.exists(a, isPresent(a.identifier) &amp;&amp; input.attributes.uid.endsWith('|' + a.identifier))
+                                                || isPresent(input.attributes.uid) &amp;&amp; sapRoleAssignments.origin({'uid': input.attributes.uid, 'resourceOid': resource.oid}) == 'businessRole'
+                                        </code>
                                     </script>
                                 </condition>
                             </set>
@@ -166,6 +169,16 @@
                                     <ref>ri:FROM_DAT</ref>
                                     <mapping>
                                         <name>from-inbound</name>
+                                        <documentation>
+                                            The condition is the same in all inbound mappings that create or update the assignment. An
+                                            assignment that midPoint has just written has no uid yet. midPoint must not add it to the user,
+                                            because it could come from a business role; the next import can tell. If it belongs to an
+                                            assignment of the user, midPoint may update that one.
+                                        </documentation>
+                                        <source>
+                                            <name>uid</name>
+                                            <path>$association/attributes/icfs:uid</path>
+                                        </source>
                                         <expression>
                                             <script>
                                                 <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
@@ -173,6 +186,27 @@
                                             </script>
                                         </expression>
                                         <target><path>activation/validFrom</path></target>
+                                        <condition>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>isPresent(uid) || isPresent(focus.targetRef)</code>
+                                            </script>
+                                        </condition>
+                                        <use>synchronization</use>
+                                    </mapping>
+                                    <mapping>
+                                        <name>from-correlation</name>
+                                        <documentation>
+                                            Only to find the assignment, so it always needs a value
+                                        </documentation>
+                                        <expression>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>isPresent(input) ? timestamp(input + 'T00:00:00Z') : nil</code>
+                                            </script>
+                                        </expression>
+                                        <target><path>activation/validFrom</path></target>
+                                        <use>correlation</use>
                                     </mapping>
                                 </attribute>
                                 <attribute>
@@ -180,6 +214,10 @@
                                     <mapping>
                                         <name>to-inbound</name>
                                         <documentation>The last day is included in SAP</documentation>
+                                        <source>
+                                            <name>uid</name>
+                                            <path>$association/attributes/icfs:uid</path>
+                                        </source>
                                         <expression>
                                             <script>
                                                 <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
@@ -187,14 +225,86 @@
                                             </script>
                                         </expression>
                                         <target><path>activation/validTo</path></target>
+                                        <condition>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>isPresent(uid) || isPresent(focus.targetRef)</code>
+                                            </script>
+                                        </condition>
+                                        <use>synchronization</use>
                                     </mapping>
                                 </attribute>
                                 <objectRef>
                                     <ref>ri:AGR_NAME</ref>
                                     <mapping>
                                         <name>role-inbound</name>
+                                        <source>
+                                            <name>uid</name>
+                                            <path>$association/attributes/icfs:uid</path>
+                                        </source>
                                         <expression><shadowOwnerReferenceSearch/></expression>
                                         <target><path>targetRef</path></target>
+                                        <condition>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>isPresent(uid) || isPresent(focus.targetRef)</code>
+                                            </script>
+                                        </condition>
+                                        <use>synchronization</use>
+                                    </mapping>
+                                    <mapping>
+                                        <name>role-correlation</name>
+                                        <documentation>
+                                            Finds the direct assignment by its role, see origin in role-assignments-library.xml
+                                        </documentation>
+                                        <source>
+                                            <name>uid</name>
+                                            <path>$association/attributes/icfs:uid</path>
+                                        </source>
+                                        <expression><shadowOwnerReferenceSearch/></expression>
+                                        <target><path>targetRef</path></target>
+                                        <condition>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>!isPresent(uid) || sapRoleAssignments.origin({'uid': uid, 'resourceOid': resource.oid}) == 'other'</code>
+                                            </script>
+                                        </condition>
+                                        <use>correlation</use>
+                                    </mapping>
+                                    <mapping>
+                                        <name>role-correlation-special</name>
+                                        <documentation>
+                                            midPoint would find the role of the user in two cases where this is wrong, and its reactions
+                                            cannot have a condition. So the assignment is searched with another reference instead:
+                                            businessRole: the archetype. The user always has it, so the situation is matchedIndirectly.
+                                            There is no reaction for it, and midPoint does not add a direct assignment.
+                                            added: the account. The user never has it as a role, so the situation is unmatched and
+                                            midPoint adds an assignment. Its role comes from role-inbound.
+                                            The user must have an archetype. The resource assigns one to every imported user.
+                                        </documentation>
+                                        <source>
+                                            <name>uid</name>
+                                            <path>$association/attributes/icfs:uid</path>
+                                        </source>
+                                        <expression>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>
+                                                    cel.bind(user, midpoint.searchObjects('UserType', 'linkRef/@ matches (name = "' + uid.split('|')[0]
+                                                            + '" and resourceRef matches (oid = "' + resource.oid + '"))')[0],
+                                                    sapRoleAssignments.origin({'uid': uid, 'resourceOid': resource.oid}) == 'businessRole'
+                                                        ? user.archetypeRef[0] : user.linkRef[0])
+                                                </code>
+                                            </script>
+                                        </expression>
+                                        <target><path>targetRef</path></target>
+                                        <condition>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>isPresent(uid) &amp;&amp; sapRoleAssignments.origin({'uid': uid, 'resourceOid': resource.oid}) != 'other'</code>
+                                            </script>
+                                        </condition>
+                                        <use>correlation</use>
                                     </mapping>
                                     <mapping>
                                         <name>identifier-inbound</name>
@@ -202,6 +312,10 @@
                                             Role and dates as they are in SAP. The outbound mapping needs them to find
                                             the assignment in SAP after its dates were changed in midPoint.
                                         </documentation>
+                                        <source>
+                                            <name>uid</name>
+                                            <path>$association/attributes/icfs:uid</path>
+                                        </source>
                                         <source>
                                             <name>role</name>
                                             <path>$object/attributes/icfs:name</path>
@@ -221,6 +335,13 @@
                                             </script>
                                         </expression>
                                         <target><path>identifier</path></target>
+                                        <condition>
+                                            <script>
+                                                <language>http://midpoint.evolveum.com/xml/ns/public/expression/language#mel</language>
+                                                <code>isPresent(uid) || isPresent(focus.targetRef)</code>
+                                            </script>
+                                        </condition>
+                                        <use>synchronization</use>
                                     </mapping>
                                 </objectRef>
                                 <correlation>
@@ -238,17 +359,6 @@
                                 <synchronization>
                                     <reaction>
                                         <situation>unmatched</situation>
-                                        <actions><addFocusValue/></actions>
-                                    </reaction>
-                                    <reaction>
-                                        <documentation>
-                                            The user already has the role, but with another start date. Required to
-                                            import several assignments of the same role.
-                                            RISK: leave this reaction out if SAP roles are also assigned through
-                                            business roles. Otherwise midPoint adds these SAP roles as direct
-                                            assignments too, and the user keeps them when the business role is removed.
-                                        </documentation>
-                                        <situation>matchedIndirectly</situation>
                                         <actions><addFocusValue/></actions>
                                     </reaction>
                                     <reaction>

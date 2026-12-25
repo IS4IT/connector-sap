@@ -41,10 +41,20 @@ Set `hideIndirectActivitygroups` to `true`, so that midPoint does not import ind
 
 ### Limits
 
-- **Business roles:** the example imports several assignments of the same role through the reaction
-  `matchedIndirectly`. If SAP roles are also assigned through business roles, midPoint then adds them as direct assignments
-  too, and **the user keeps them when the business role is removed**. Without this reaction, business roles work, but
-  midPoint does not show a second assignment of the same role that was made in SAP. It stays in SAP unchanged.
+- **Business roles:** SAP roles can be assigned directly, through business roles, or both, also the same role several
+  times. SAP does not record why a user has a role, so the example compares the role and dates with the assignments in
+  midPoint. This has some limits:
+  - Import `role-assignments-library.xml` before the resource. The user needs an archetype; the example assigns one.
+  - An SAP role is found up to three levels deep: a business role can include a role that includes a role with the SAP role.
+  - An assignment in SAP that has the same role and dates as a business role of the user counts as part of that business
+    role, even if it was made directly in SAP. **It is removed together with the business role.**
+  - If removing a business role in midPoint works but the change in SAP fails, **the next import adds the SAP role as a
+    direct assignment**. The user then keeps it until someone removes it.
+  - A role that midPoint has just written is recognized in the next import, not immediately.
+  - If the start date moves into the future, midPoint removes the role in SAP first and adds it again in the next
+    reconciliation. This also happens with direct assignments.
+  - Every role assignment needs a few extra searches in the midPoint database. In a test with 60 assignments, the import
+    of a user took 1.0 instead of 0.7 seconds.
 - **Start date:** every assignment needs `validFrom` in midPoint. Without it, the example rejects the change.
 - **Same role, same start date:** midPoint cannot tell two such assignments apart, even if their end dates differ.
 - **Concurrent changes:** SAP locks the user only while writing. A change made in SAP between the read and the write of the
