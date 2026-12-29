@@ -1,0 +1,28 @@
+<!--
+  Copyright (c) 2026 IS4IT
+
+  The SAP system. Everything except the connection comes from resource-template-sap-um.xml. The connection comes from
+  midPoint constants, so this file is the same for every stage and has no password.
+-->
+<resource xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+          oid="5a900000-0000-4000-8000-000000000003">
+    <name>SAP UM</name>
+    <documentation>
+        "proposed" keeps this resource out of normal operation, so you can test with simulations first. Change it to
+        "active" to let midPoint write to SAP.
+    </documentation>
+    <lifecycleState>proposed</lifecycleState>
+    <super>
+        <resourceRef oid="5a900000-0000-4000-8000-000000000010" type="ResourceType"/>
+    </super>
+    <connectorConfiguration xmlns:icfc="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/connector-schema-3">
+        <icfc:configurationProperties xmlns:cfg="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/bundle/com.evolveum.polygon.connector-sap/com.evolveum.polygon.connector.sap.SapConnector">
+            <cfg:host><expression><const>sapHost</const></expression></cfg:host>
+            <cfg:systemId><expression><const>sapSystemId</const></expression></cfg:systemId>
+            <cfg:systemNumber><expression><const>sapSystemNumber</const></expression></cfg:systemNumber>
+            <cfg:client><expression><const>sapClient</const></expression></cfg:client>
+            <cfg:user><expression><const>sapUser</const></expression></cfg:user>
+            <cfg:password><expression><const>sapPassword</const></expression></cfg:password>
+        </icfc:configurationProperties>
+    </connectorConfiguration>
+</resource>

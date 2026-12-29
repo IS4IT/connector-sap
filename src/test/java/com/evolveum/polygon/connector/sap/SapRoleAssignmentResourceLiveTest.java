@@ -28,9 +28,9 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
-import java.io.InputStream;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Role assignments with validity dates through midPoint, on a resource in lifecycle state {@code active}. The
  * "SAP side" of each test is changed and checked directly with a connector instance.
  *
- * <p>Needs the Docker rig with midPoint 4.11 or later (see {@code docker/README.md}); skipped otherwise. The
+ * <p>The configuration is the example in {@code examples/midgie/sap-um}. Needs the Docker rig with midPoint 4.11 or later (see {@code docker/README.md}); skipped otherwise. The
  * SAP user is deleted after each test, the midPoint objects are left for inspection until the next run.
  */
 public class SapRoleAssignmentResourceLiveTest {
@@ -81,17 +81,15 @@ public class SapRoleAssignmentResourceLiveTest {
             return;
         }
         deleteByName("users", USER_NAME);
-        importObject("functionLibraries", resource("role-assignments-library.xml"));
-        importObject("resources", resource("role-assignments-resource.xml")
-                .replace("@TEMPLATE_OID@", SapResourceLiveTest.getTemplateOid()));
-        String archetypes = resource("role-assignments-archetypes.xml");
-        for (String archetype : archetypes.split("(?=<archetype )")) {
-            if (archetype.startsWith("<archetype ")) {
-                String xml = archetype.substring(0, archetype.indexOf("</archetype>") + "</archetype>".length())
-                        .replaceFirst("<archetype ", "<archetype xmlns=\"" + NS_COMMON + "\" ");
-                importObject("archetypes", xml);
-            }
-        }
+        // the connection comes from the template of the Docker rig instead of midPoint constants
+        importObject("functionLibraries", example("function-library-sap-role-assignments.xml"));
+        importObject("resources", example("resource-template-sap-um.xml").replace("<template>true</template>",
+                "<template>true</template><super><resourceRef oid=\"" + SapResourceLiveTest.getTemplateOid() + "\"/></super>"));
+        importObject("resources", example("resource-sap-um.xml")
+                .replaceFirst("(?s)<connectorConfiguration.*</connectorConfiguration>", "")
+                .replace("<lifecycleState>proposed<", "<lifecycleState>active<"));
+        importObject("archetypes", example("archetype-sap-role.xml"));
+        importObject("archetypes", example("archetype-sap-user.xml"));
         HttpResponse<String> test = send("POST", "/resources/" + RESOURCE_OID + "/test", null);
         assertEquals("success", SapResourceLiveTest.xpathString(SapResourceLiveTest.parse(test.body()),
                 "/*/*[local-name()='status'][1]"), test.body());
@@ -690,10 +688,7 @@ public class SapRoleAssignmentResourceLiveTest {
         return oid.isEmpty() ? null : oid;
     }
 
-    private static String resource(String name) throws Exception {
-        try (InputStream in = SapRoleAssignmentResourceLiveTest.class.getResourceAsStream("/midpoint/" + name)) {
-            assertNotNull(in, name);
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        }
+    private static String example(String name) throws Exception {
+        return Files.readString(Path.of("examples/midgie/sap-um", name));
     }
 }

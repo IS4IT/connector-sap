@@ -14,9 +14,10 @@ declare the association with its dates:
 USER.ACTIVITYGROUPS.AGR_NAME -> ACTIVITYGROUP.AGR_NAME as ACTGROUPS with FROM_DAT, TO_DAT
 ```
 
-A complete, tested midPoint configuration is in `src/test/resources/midpoint/`: `role-assignments-resource.xml` (mappings
-in both directions) and `role-assignments-archetypes.xml`. midPoint 4.11.2 still marks this kind of association as
-experimental, so test it with your own configuration before using it in production.
+A complete, tested midPoint configuration with mappings in both directions is in
+[`examples/midgie/sap-um`](examples/midgie/sap-um/README.md): a resource template that you can deploy with
+[midgie](https://github.com/IS4IT/midgie). midPoint 4.11.2 still marks this kind of association as experimental, so test it
+with your own configuration before using it in production.
 
 ### How the connector writes roles
 
@@ -44,7 +45,7 @@ Set `hideIndirectActivitygroups` to `true`, so that midPoint does not import ind
 - **Business roles:** SAP roles can be assigned directly, through business roles, or both, also the same role several
   times. SAP does not record why a user has a role, so the example compares the role and dates with the assignments in
   midPoint. This has some limits:
-  - Import `role-assignments-library.xml` before the resource. The user needs an archetype; the example assigns one.
+  - Import `function-library-sap-role-assignments.xml` before the resource. The user needs an archetype; the example assigns one.
   - An SAP role is found up to three levels deep: a business role can include a role that includes a role with the SAP role.
   - An assignment in SAP that has the same role and dates as a business role of the user counts as part of that business
     role, even if it was made directly in SAP. **It is removed together with the business role.**

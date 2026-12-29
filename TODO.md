@@ -83,7 +83,7 @@ twice, with overlapping periods (2026-01-01 to 2027-06-30 and 2026-06-01 to 2028
 
 ## Decided: native association
 
-The native association works in both directions in midPoint 4.11.2. The example in `src/test/resources/midpoint/` works
+The native association works in both directions in midPoint 4.11.2. The example in `examples/midgie/sap-um/` works
 around these limits. Check them again with every new midPoint version:
 
 | Limit in 4.11.2 | Workaround |

@@ -1,0 +1,17 @@
+<!--
+  Copyright (c) 2026 IS4IT
+
+  Archetype of the users imported from this SAP system. Replace it with your own archetype if you have one, see README.md.
+-->
+<archetype xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+           oid="5a900000-0000-4000-8000-000000000001">
+    <name>SAP user</name>
+    <inducement>
+        <identifier>sap-account</identifier>
+        <construction>
+            <resourceRef oid="5a900000-0000-4000-8000-000000000003" type="ResourceType"/>
+            <kind>account</kind>
+            <intent>default</intent>
+        </construction>
+    </inducement>
+</archetype>

@@ -1,20 +1,34 @@
 <!--
   Copyright (c) 2026 IS4IT
 
-  SAP role assignments with validity dates in both directions, used by SapRoleAssignmentResourceLiveTest.
-  Needs midPoint 4.11 or later. The connection comes from the template of the Docker rig.
+  Template for SAP user management (SapConnector) with role assignments and their validity dates in both directions.
+  Needs midPoint 4.11 or later and function-library-sap-role-assignments.xml.
+
+  It has no connection data and cannot be used on its own. resource-sap-um.xml inherits from it with <super>. Change
+  mappings here and not there, see README.md.
 -->
 <resource xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+          xmlns:c="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
           xmlns:icfs="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/resource-schema-3"
+          xmlns:q="http://prism.evolveum.com/xml/ns/public/query-3"
           xmlns:ri="http://midpoint.evolveum.com/xml/ns/public/resource/instance-3"
-          oid="5a900000-0000-4000-8000-000000000003">
-    <name>zz-test-sap-role-assignments</name>
+          oid="5a900000-0000-4000-8000-000000000010">
+    <name>SAP UM template</name>
     <lifecycleState>active</lifecycleState>
-    <super><resourceRef oid="@TEMPLATE_OID@"/></super>
+    <template>true</template>
+    <abstract>true</abstract>
+    <connectorRef type="c:ConnectorType">
+        <filter>
+            <q:text>connectorType = 'com.evolveum.polygon.connector.sap.SapConnector' and available = true</q:text>
+        </filter>
+    </connectorRef>
     <connectorConfiguration xmlns:icfc="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/connector-schema-3">
         <icfc:configurationProperties xmlns:cfg="http://midpoint.evolveum.com/xml/ns/public/connector/icf-1/bundle/com.evolveum.polygon.connector-sap/com.evolveum.polygon.connector.sap.SapConnector">
             <cfg:useNativeNames>false</cfg:useNativeNames>
             <cfg:useNativeClassNames>true</cfg:useNativeClassNames>
+            <cfg:tableReadFunction>RFC_READ_TABLE</cfg:tableReadFunction>
+            <cfg:tables>AGR_DEFINE as ACTIVITYGROUP</cfg:tables>
+            <cfg:tableParameterNames>ACTIVITYGROUPS</cfg:tableParameterNames>
             <!-- SAP manages roles from HR or composite roles itself -->
             <cfg:hideIndirectActivitygroups>true</cfg:hideIndirectActivitygroups>
             <cfg:associations>USER.ACTIVITYGROUPS.AGR_NAME -&gt; ACTIVITYGROUP.AGR_NAME as ACTGROUPS with FROM_DAT, TO_DAT</cfg:associations>
@@ -29,28 +43,33 @@
             </delineation>
             <focus>
                 <type>UserType</type>
-                <archetypeRef oid="5a900000-0000-4000-8000-000000000001"/>
+                <archetypeRef oid="5a900000-0000-4000-8000-000000000001" type="ArchetypeType"/>
             </focus>
             <attribute>
                 <ref>icfs:name</ref>
                 <correlator/>
                 <inbound>
+                    <name>name-inbound</name>
                     <target><path>name</path></target>
                 </inbound>
                 <outbound>
+                    <name>name-outbound</name>
                     <source><path>name</path></source>
                 </outbound>
             </attribute>
             <synchronization>
                 <reaction>
+                    <name>unmatched</name>
                     <situation>unmatched</situation>
                     <actions><addFocus/></actions>
                 </reaction>
                 <reaction>
+                    <name>unlinked</name>
                     <situation>unlinked</situation>
                     <actions><link/></actions>
                 </reaction>
                 <reaction>
+                    <name>linked</name>
                     <situation>linked</situation>
                     <actions><synchronize/></actions>
                 </reaction>
@@ -64,25 +83,29 @@
             </delineation>
             <focus>
                 <type>RoleType</type>
-                <archetypeRef oid="5a900000-0000-4000-8000-000000000002"/>
+                <archetypeRef oid="5a900000-0000-4000-8000-000000000002" type="ArchetypeType"/>
             </focus>
             <attribute>
                 <ref>icfs:name</ref>
                 <correlator/>
                 <inbound>
+                    <name>name-inbound</name>
                     <target><path>name</path></target>
                 </inbound>
             </attribute>
             <synchronization>
                 <reaction>
+                    <name>unmatched</name>
                     <situation>unmatched</situation>
                     <actions><addFocus/></actions>
                 </reaction>
                 <reaction>
+                    <name>unlinked</name>
                     <situation>unlinked</situation>
                     <actions><link/></actions>
                 </reaction>
                 <reaction>
+                    <name>linked</name>
                     <situation>linked</situation>
                     <actions><synchronize/></actions>
                 </reaction>
@@ -101,9 +124,9 @@
                         <name>role-assignment-outbound</name>
                         <documentation>
                             The target set tells midPoint which assignments it may remove from SAP: only those it knows
-                            from its own assignments, and those from a business role of the user. Without it, a changed date would leave the assignment with the
-                            old dates in SAP. With the set "all", midPoint would also remove assignments that were
-                            added in SAP after the last import.
+                            from its own assignments, and those from a business role of the user. Without it, a
+                            changed date would leave the assignment with the old dates in SAP. With the set "all",
+                            midPoint would also remove assignments that were added in SAP after the last import.
                         </documentation>
                         <expression>
                             <associationConstruction>
@@ -255,7 +278,7 @@
                                     <mapping>
                                         <name>role-correlation</name>
                                         <documentation>
-                                            Finds the direct assignment by its role, see origin in role-assignments-library.xml
+                                            Finds the direct assignment by its role, see origin in function-library-sap-role-assignments.xml
                                         </documentation>
                                         <source>
                                             <name>uid</name>
@@ -347,6 +370,7 @@
                                 <correlation>
                                     <correlators>
                                         <items>
+                                            <name>role-and-start-date</name>
                                             <documentation>
                                                 The end date cannot be used here: midPoint does not correlate at all if one
                                                 of the items has no value, and it supports only one correlator for associations.
@@ -358,10 +382,12 @@
                                 </correlation>
                                 <synchronization>
                                     <reaction>
+                                        <name>unmatched</name>
                                         <situation>unmatched</situation>
                                         <actions><addFocusValue/></actions>
                                     </reaction>
                                     <reaction>
+                                        <name>matched</name>
                                         <situation>matched</situation>
                                         <actions><synchronize/></actions>
                                     </reaction>

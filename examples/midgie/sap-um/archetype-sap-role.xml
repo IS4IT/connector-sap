@@ -1,0 +1,19 @@
+<!--
+  Copyright (c) 2026 IS4IT
+
+  Archetype of the roles imported from this SAP system. A user who gets such a role also gets the SAP account.
+-->
+<archetype xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+           oid="5a900000-0000-4000-8000-000000000002">
+    <name>SAP role</name>
+    <inducement>
+        <identifier>sap-account-with-role</identifier>
+        <documentation>The association type of the resource adds the role assignments to this account.</documentation>
+        <construction>
+            <resourceRef oid="5a900000-0000-4000-8000-000000000003" type="ResourceType"/>
+            <kind>account</kind>
+            <intent>default</intent>
+        </construction>
+        <order>2</order>
+    </inducement>
+</archetype>

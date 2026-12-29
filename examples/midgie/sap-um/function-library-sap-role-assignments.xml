@@ -1,7 +1,7 @@
 <!--
   Copyright (c) 2026 IS4IT
 
-  Used by role-assignments-resource.xml. SAP does not record why a user has a role, so this has to be worked out from the
+  Used by resource-template-sap-um.xml. SAP does not record why a user has a role, so this has to be worked out from the
   assignments in midPoint.
 -->
 <functionLibrary xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
