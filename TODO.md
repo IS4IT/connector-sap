@@ -103,5 +103,5 @@ have to work.
 
 ## Also found
 
-- [ ] A user search fails with `UnknownUidException` if a user is deleted in SAP while the search runs. This was already the
-      case before these changes.
+- [x] A user search failed with `UnknownUidException` if a user was deleted in SAP while the search ran, and live
+      synchronization failed in the same way. Such a user is now skipped (`SapConcurrentDeleteLiveTest`).

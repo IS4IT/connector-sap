@@ -55,6 +55,9 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
 
     private static final Log LOG = Log.getLog(SapConnector.class);
 
+    /** ABAP exception of {@code SUSR_GET_ADMIN_USER_LOGIN_INFO} for a missing user. */
+    private static final String LOGIN_INFO_USER_NOT_EXISTS = "USER_NOT_EXISTS";
+
     // used BAPI functions in connector
     private static final String[] BAPI_FUNCTION_LIST = {"BAPI_USER_GETLIST", "BAPI_USER_GET_DETAIL", "BAPI_USER_CREATE1",
             "BAPI_TRANSACTION_COMMIT", "BAPI_TRANSACTION_ROLLBACK", "BAPI_USER_DELETE",
@@ -474,12 +477,7 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
             // find by NAME (or UID - same as name)
             if (query != null && query.byNameEquals() != null) {
 
-                JCoFunction function = readUserDetail(query.byNameEquals());
-
-                JCoFunction userLoginInfoFunc = runUserLoginInfoFunction(query.byNameEquals());
-
-                ConnectorObject connectorObject = convertUserToConnectorObject(function, userLoginInfoFunc);
-                handler.handle(connectorObject);
+                handler.handle(readUser(query.byNameEquals()));
 
             } // find by name contains
             else if (query != null && query.byNameContains() != null) {
@@ -500,11 +498,10 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                         if (++count % 10 == 0) {
                             LOG.ok("processing " + count + "/" + userList.getNumRows());
                         }
-                        JCoFunction functionDetail = readUserDetail(userList.getString(USERNAME));
-
-                        JCoFunction userLoginInfoFunc = runUserLoginInfoFunction(userList.getString(USERNAME));
-
-                        ConnectorObject connectorObject = convertUserToConnectorObject(functionDetail, userLoginInfoFunc);
+                        ConnectorObject connectorObject = readListedUser(userList.getString(USERNAME));
+                        if (connectorObject == null) {
+                            continue;
+                        }
                         boolean finish = !handler.handle(connectorObject);
                         if (finish)
                             break;
@@ -547,11 +544,10 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                                 LOG.ok("processing " + handled + "/" + pageSize);
                             }
 
-                            JCoFunction functionDetail = readUserDetail(userList.getString(USERNAME));
-
-                            JCoFunction userLoginInfoFunc = runUserLoginInfoFunction(userList.getString(USERNAME));
-
-                            ConnectorObject connectorObject = convertUserToConnectorObject(functionDetail, userLoginInfoFunc);
+                            ConnectorObject connectorObject = readListedUser(userList.getString(USERNAME));
+                            if (connectorObject == null) {
+                                continue;
+                            }
                             if (handler.handle(connectorObject)) {
                                 handled++;
                             } else {
@@ -574,11 +570,10 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                             if (++count % 10 == 0) {
                                 LOG.ok("processing " + count + "/" + userList.getNumRows());
                             }
-                            JCoFunction functionDetail = readUserDetail(userList.getString(USERNAME));
-
-                            JCoFunction userLoginInfoFunc = runUserLoginInfoFunction(userList.getString(USERNAME));
-
-                            ConnectorObject connectorObject = convertUserToConnectorObject(functionDetail, userLoginInfoFunc);
+                            ConnectorObject connectorObject = readListedUser(userList.getString(USERNAME));
+                            if (connectorObject == null) {
+                                continue;
+                            }
                             boolean finish = !handler.handle(connectorObject);
                             if (finish) {
                                 LOG.ok("finishing read");
@@ -597,6 +592,29 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
             // not known exceptions, change it to ConnectorIOException to show error message in midPoint
             throw new ConnectorIOException(e.getMessage(), e);
         }
+    }
+
+    private ConnectorObject readUser(String userName)
+            throws JCoException, TransformerException, ParserConfigurationException {
+        return convertUserToConnectorObject(readUserDetail(userName), runUserLoginInfoFunction(userName));
+    }
+
+    /**
+     * Reads a user from the result of {@code BAPI_USER_GETLIST}. Returns null if the user was deleted after the
+     * list was read, so that one deleted user does not stop the whole search.
+     */
+    private ConnectorObject readListedUser(String userName)
+            throws JCoException, TransformerException, ParserConfigurationException {
+        try {
+            return readUser(userName);
+        } catch (UnknownUidException e) {
+            logDeletedDuringRead(userName);
+            return null;
+        }
+    }
+
+    private static void logDeletedDuringRead(String userName) {
+        LOG.info("skipping user {0}: deleted in SAP after the user list was read", userName);
     }
 
     private SapFilter addBaseToAccountQuery(SapFilter baseQuery, SapFilter accountQuery) {
@@ -683,7 +701,11 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         return function;
     }
 
-    private JCoFunction runUserLoginInfoFunction(String userName) throws JCoException {
+    /**
+     * Reads the login information, or returns null if {@code alsoReadLoginInfo} is off. Unlike the BAPIs, this
+     * function reports a missing user as an ABAP exception.
+     */
+    JCoFunction runUserLoginInfoFunction(String userName) throws JCoException {
         if (!this.configuration.getAlsoReadLoginInfo()) {
             return null;
         }
@@ -691,7 +713,14 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
         JCoFunction function = destination.getRepository().getFunction("SUSR_GET_ADMIN_USER_LOGIN_INFO");
         function.getImportParameterList().setValue("USERID", userName);
 
-        executeFunction(function);
+        try {
+            executeFunction(function);
+        } catch (AbapException e) {
+            if (LOGIN_INFO_USER_NOT_EXISTS.equals(e.getKey())) {
+                throw new UnknownUidException("User " + userName + " does not exist", e);
+            }
+            throw e;
+        }
 
         return function;
     }
@@ -1778,40 +1807,50 @@ public class SapConnector extends AbstractSapConnector<SapConfiguration> impleme
                 if (++count % 10 == 0) {
                     LOG.ok("syncAccount: processing {0}. of {1} users, changed: {2}", count, userList.getNumRows(), changed);
                 }
-                String userName = userList.getString(USERNAME);
-                JCoFunction functionDetail = readUserDetail(userName);
-
-                JCoStructure lastmodifiedStructure = functionDetail.getExportParameterList().getStructure("LASTMODIFIED");
-                String modDate = lastmodifiedStructure.getString("MODDATE");
-                String modTime = lastmodifiedStructure.getString("MODTIME");
-                // check not only date in filter, but also time and procee only changed after MODDATE and MODTIME
-                Date lastModification = DATE_TIME.parse(modDate + " " + modTime);
-                if (lastModification.after(fromToken)) {
+                SyncDelta delta = readChangedUser(userList.getString(USERNAME), fromToken);
+                if (delta != null) {
                     changed++;
-
-                    JCoFunction userLoginInfoFunc = runUserLoginInfoFunction(userName);
-
-                    ConnectorObject connectorObject = convertUserToConnectorObject(functionDetail, userLoginInfoFunc);
-
-                    SyncDeltaBuilder deltaBuilder = new SyncDeltaBuilder();
-                    SyncToken deltaToken = new SyncToken(lastModification.getTime());
-                    deltaBuilder.setToken(deltaToken);
-
-                    // all users are updated or created, we can differentiate create from update over
-                    // user.getCreateDate().after(fromToken), but it's not necessary to do this
-                    SyncDeltaType deltaType = SyncDeltaType.CREATE_OR_UPDATE;
-
-                    deltaBuilder.setObject(connectorObject);
-                    deltaBuilder.setUid(new Uid(userName));
-
-                    deltaBuilder.setDeltaType(deltaType);
-
-                    handler.handle(deltaBuilder.build());
+                    handler.handle(delta);
                 }
             } while (userList.nextRow());
         }
 
         LOG.info("{0} user(s) changed in SAP from date {1}", changed, fromToken);
+    }
+
+    /**
+     * Reads a user from the list of changed users. Returns null if the user was not changed after
+     * {@code fromToken}, or was deleted after the list was read.
+     */
+    private SyncDelta readChangedUser(String userName, Date fromToken)
+            throws JCoException, ParseException, TransformerException, ParserConfigurationException {
+        try {
+            JCoFunction functionDetail = readUserDetail(userName);
+
+            JCoStructure lastmodifiedStructure = functionDetail.getExportParameterList().getStructure("LASTMODIFIED");
+            String modDate = lastmodifiedStructure.getString("MODDATE");
+            String modTime = lastmodifiedStructure.getString("MODTIME");
+            // the list is only filtered roughly by date and time, this is the exact check
+            Date lastModification = DATE_TIME.parse(modDate + " " + modTime);
+            if (!lastModification.after(fromToken)) {
+                return null;
+            }
+
+            ConnectorObject connectorObject =
+                    convertUserToConnectorObject(functionDetail, runUserLoginInfoFunction(userName));
+
+            // all users are updated or created, we can differentiate create from update over
+            // user.getCreateDate().after(fromToken), but it's not necessary to do this
+            return new SyncDeltaBuilder()
+                    .setToken(new SyncToken(lastModification.getTime()))
+                    .setObject(connectorObject)
+                    .setUid(new Uid(userName))
+                    .setDeltaType(SyncDeltaType.CREATE_OR_UPDATE)
+                    .build();
+        } catch (UnknownUidException e) {
+            logDeletedDuringRead(userName);
+            return null;
+        }
     }
 
     @Override

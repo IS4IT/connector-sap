@@ -44,8 +44,6 @@ mvn test -Dtest=SapTableParsingTest#methodName   # one test method
   `test.properties.example`; **git-ignored**, holds credentials). When that file is missing or the
   target is unreachable, those tests **skip** (`assumeTrue`/`SkipException`), so `mvn test` stays green
   without infrastructure.
-- **Do not run `TestClient` together with live tests that create users** (`SapAssociationLiveTest`,
-  `SapRoleAssignmentLiveTest`, `SapRoleAssignmentResourceLiveTest`): a user search fails if a user is deleted while it runs.
 - **`mvn test` also runs `SapHCMWriteLiveTest`**, which changes an existing HR person if it is configured.
 
 ## Architecture
